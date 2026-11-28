@@ -14,6 +14,9 @@ export const WHATS_NEW = {
       ["Hemat kuota", "Setengah halaman chapter kini diambil dalam ukuran lebih kecil, jadi kuota internet lebih hemat dengan gambar yang tetap enak dibaca. Bisa dimatikan di Lainnya → Pengaturan → Hemat kuota."],
     ],
     fixes: [],
+    tour: [
+      { img: "hemat", title: "Hemat kuota", text: "Di Lainnya → Pengaturan → Hemat kuota, setengah halaman chapter dimuat dalam ukuran lebih kecil. Pilih Asli semua bila ingin gambar penuh." },
+    ],
   },
   "1.12.0": {
     title: "Yang baru di Ninokuu 1.12",
@@ -224,8 +227,8 @@ function popup(info, ctx) {
   const h = host("tw-pop");
   h.innerHTML = `<div class="tw-card glass" role="dialog" aria-modal="true" aria-label="${esc(info.title)}">
     <span class="tw-ic">${icon("star", 22)}</span><b class="tw-t">${esc(info.title)}</b><p class="tw-p">${esc(info.intro)}</p>
-    <button class="btn primary" data-tw="look">${icon("play", 16, 2)}Lihat</button>
-    <button class="btn ghost" data-tw="log">Hanya baca Changelog</button>
+    ${info.tour?.length ? `<button class="btn primary" data-tw="look">${icon("play", 16, 2)}Lihat</button>` : ""}
+    <button class="btn ${info.tour?.length ? "ghost" : "primary"}" data-tw="log">Hanya baca Changelog</button>
     <button class="tw-skip" data-tw="close">Tutup</button></div>`;
   h.onclick = (e) => {
     const b = e.target.closest("[data-tw]"); if (!b) return;
@@ -243,7 +246,7 @@ function changelog(info, ctx) {
       ${info.features.map(([t, d]) => `<div class="tw-it"><span class="redt">${icon("star", 15)}</span><span><b>${esc(t)}</b><span class="mu sm block">${esc(d)}</span></span></div>`).join("")}
       <span class="cap mt8">Perbaikan bug</span>
       ${info.fixes.map((t) => `<div class="tw-it"><span class="gold">${icon("check", 15, 2.2)}</span><span class="sm">${esc(t)}</span></div>`).join("")}</div>
-    <div class="row g8"><button class="btn ghost grow" data-tw="close">Tutup</button><button class="btn primary grow" data-tw="look">Lihat fiturnya</button></div></div>`;
+    <div class="row g8"><button class="btn ${info.tour?.length ? "ghost" : "primary"} grow" data-tw="close">Tutup</button>${info.tour?.length ? `<button class="btn primary grow" data-tw="look">Lihat fiturnya</button>` : ""}</div></div>`;
   h.onclick = (e) => {
     const b = e.target.closest("[data-tw]"); if (!b) return;
     if (b.dataset.tw === "look") tour(info, ctx, 0); else close();
