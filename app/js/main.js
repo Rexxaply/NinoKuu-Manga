@@ -913,10 +913,13 @@ async function vPage(name) {
   <section class="sec"><h2 class="cap">Tampilan</h2><div class="card col g12"><span class="b145">Mode efek avatar</span>
     ${seg([{ id: "Ringan", name: "Ringan" }, { id: "Normal", name: "Normal" }], S.state.settings.gfx || "Normal", "gfx", "s2")}
     <span class="mu xs lh">${(S.state.settings.gfx || "Normal") === "Ringan" ? "Partikel dikurangi; komet, aurora, dan awan nebula dimatikan. Hemat baterai, cocok untuk HP spek rendah." : "Bingkai avatar kosmik penuh dengan partikel dan animasi."}</span></div></section>
+  <section class="sec"><h2 class="cap">Hemat kuota</h2><div class="card col g12"><span class="b145">Halaman chapter</span>
+    ${seg([{ id: "half", name: "Setengah dikecilkan" }, { id: "off", name: "Asli semua" }], S.state.settings.dataSaver === "off" ? "off" : "half", "saver", "s2")}
+    <span class="mu xs lh">${S.state.settings.dataSaver === "off" ? "Semua halaman dimuat langsung dari situs asal dengan ukuran aslinya." : "Setengah halaman diambil lewat server yang mengecilkan ukurannya (lebih hemat kuota, sedikit kurang tajam). Sisanya dimuat langsung. Bila server tidak bisa mengecilkan, semua halaman tetap asli."}</span></div></section>
   <section class="sec"><h2 class="cap">Bacaan</h2><div class="group" id="setRead">${readPrefs("rtog")}</div></section></div><div class="pad-nav"></div>`;
     };
     draw();
-    setActs({ back: () => back("#/more"), gfx: (el) => { S.setSetting("gfx", el.dataset.v); applyGfx(); draw(); },
+    setActs({ back: () => back("#/more"), saver: (el) => { S.setSetting("dataSaver", el.dataset.v); draw(); }, gfx: (el) => { S.setSetting("gfx", el.dataset.v); applyGfx(); draw(); },
       rmode: (el) => { S.setSetting("readMode", el.dataset.v); draw(); }, dir: (el) => { S.setSetting("readDir", el.dataset.v); draw(); }, rtog: (el) => { const on = !S.state.settings[el.dataset.k]; S.setSetting(el.dataset.k, on); flipToggle(el, on); }, rch: (el) => { S.setSetting(el.dataset.k, el.dataset.v); flipChoice(el); } });
     return;
   } else if (name === "about") {
@@ -967,7 +970,7 @@ async function vPage(name) {
         const [source, ...rest] = k.split("|"), comic_id = rest.join("|");
         if (okKey({ source, comic_id }) && Array.isArray(ids)) S.mergeReadChs(source, comic_id, ids.slice(-3000));
       }
-      if (j.settings && typeof j.settings === "object") ["readMode", "readDir", "updView", "searchView", "favView", "gfx", "favSort"].forEach((k) => { if (typeof j.settings[k] === "string") S.setSetting(k, j.settings[k]); });
+      if (j.settings && typeof j.settings === "object") ["readMode", "readDir", "updView", "searchView", "favView", "gfx", "favSort", "dataSaver"].forEach((k) => { if (typeof j.settings[k] === "string") S.setSetting(k, j.settings[k]); });
         ["autoHide"].forEach((k) => { if (typeof j.settings[k] === "boolean") S.setSetting(k, j.settings[k]); });
         ["screenMode", "nextDelay"].forEach((k) => { if (typeof j.settings[k] === "string") S.setSetting(k, j.settings[k]); });
       toast(`Data dipulihkan · ${added} judul baru di koleksi`, 3500); go("#/fav");
