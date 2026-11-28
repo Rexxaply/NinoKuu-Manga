@@ -11,7 +11,7 @@
 // kalau satu sumber rusak, isi secret KOMIKU_SITE / KIRYUU_SITE / SHNGM_SITE / WEST_SITE dengan domain barunya.
 import { createClient } from "npm:@supabase/supabase-js@2.76.1";
 
-const VERSION = "1.9.1";
+const VERSION = "1.9.2";
 const NAME = "ninokuu-api";
 const SOURCES = ["komiku", "kiryuu", "shinigami", "westmanga", "bacakomik"] as const;
 type Source = typeof SOURCES[number];
@@ -229,9 +229,10 @@ let resizing = 0;
 let magickMod: any = null;
 async function loadMagick() {
   if (magickMod) return magickMod;
-  const ver = "npm:@imagemagick/magick-wasm@0.0.30";
-  const m = await import(ver);
-  await m.initialize(await Deno.readFile(new URL("magick.wasm", import.meta.resolve(ver))));
+  // specifier harus tertulis lurus (bukan variabel) supaya paket npm ikut dibundel; tetap dimuat malas (hanya saat pertama dipakai)
+  const m = await import("npm:@imagemagick/magick-wasm@0.0.30");
+  const wasm = await Deno.readFile(new URL("magick.wasm", import.meta.resolve("npm:@imagemagick/magick-wasm@0.0.30")));
+  await m.initializeImageMagick(wasm);
   return (magickMod = m);
 }
 // kecilkan ke lebar w (WebP, kualitas q). Mengembalikan null bila tidak perlu / gagal → pemanggil mengirim gambar asli.
