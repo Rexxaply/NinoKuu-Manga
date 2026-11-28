@@ -276,7 +276,17 @@ export async function syncAfterLogin() {
 }
 export async function pull() {
   if (!loggedIn()) return;
-  const libQ = (cols) => api.rest(`library?select=${cols}&order=added_at.desc&limit=2000`);
+  // koleksi maks. 10.000 komik (sama dengan batas di database). Diambil per 1000 baris: server PostgREST bawaan
+  // Supabase memotong jawaban di 1000 baris per permintaan, jadi koleksi besar harus diambil bertahap.
+  const libQ = async (cols) => {
+    const out = [];
+    for (let off = 0; off < 10000; off += 1000) {
+      const part = await api.rest(`library?select=${cols}&order=added_at.desc,comic_id.asc&limit=1000&offset=${off}`);
+      out.push(...(part || []));
+      if (!part || part.length < 1000) break;
+    }
+    return out;
+  };
   const [lib, hist] = await Promise.all([
     // kolom shelf (rak) belum ada di database lama: ambil tanpa rak, rak di HP dipertahankan
     libQ("source,comic_id,title,cover,notify,added_at,shelf").catch((e) => (/shelf/i.test(e?.message || "") ? libQ("source,comic_id,title,cover,notify,added_at") : Promise.reject(e))),

@@ -1396,7 +1396,7 @@ grant execute on function public.my_recap(integer) to authenticated;
 -- 11a. Batas baris per pengguna (cegah satu akun memenuhi database) dan klaim atomik untuk Edge Function.
 --      Pemeriksaan memakai kunci per pengguna supaya permintaan serentak tidak bisa melewati batas.
 -- =====================================================================
--- Koleksi: maks. 2000 komik (sama dengan batas baca di aplikasi), lonceng notifikasi maks. 100 komik.
+-- Koleksi: maks. 10000 komik (sama dengan batas baca di aplikasi), lonceng notifikasi maks. 150 komik.
 -- Format sumber dibatasi huruf kecil/angka agar tidak ada nilai aneh yang ikut dicek server.
 alter table public.library drop constraint if exists library_source_ok;
 alter table public.library add constraint library_source_ok check (source ~ '^[a-z0-9_-]+$') not valid;
@@ -1413,19 +1413,19 @@ begin
   if tg_op = 'INSERT' then
     if not exists (select 1 from public.library l where l.user_id = new.user_id and l.source = new.source and l.comic_id = new.comic_id) then
       select pg_catalog.count(*) into n from public.library l where l.user_id = new.user_id;
-      if n >= 2000 then
-        raise exception 'Koleksi penuh (maksimal 2000 komik)' using errcode = 'P0001', hint = 'row_cap';
+      if n >= 10000 then
+        raise exception 'Koleksi penuh (maksimal 10000 komik)' using errcode = 'P0001', hint = 'row_cap';
       end if;
     end if;
     if new.notify then
       select pg_catalog.count(*) into n from public.library l
         where l.user_id = new.user_id and l.notify and not (l.source = new.source and l.comic_id = new.comic_id);
-      if n >= 100 then new.notify := false; end if; -- unggahan massal: komik tetap masuk, loncengnya saja yang mati
+      if n >= 150 then new.notify := false; end if; -- unggahan massal: komik tetap masuk, loncengnya saja yang mati
     end if;
   elsif new.notify and not old.notify then
     select pg_catalog.count(*) into n from public.library l where l.user_id = new.user_id and l.notify;
-    if n >= 100 then
-      raise exception 'Lonceng notifikasi maksimal untuk 100 komik' using errcode = 'P0001', hint = 'notify_cap';
+    if n >= 150 then
+      raise exception 'Lonceng notifikasi maksimal untuk 150 komik' using errcode = 'P0001', hint = 'notify_cap';
     end if;
   end if;
   return new;
