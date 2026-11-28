@@ -14,6 +14,16 @@ Isi pop-up "Yang baru" di aplikasi ada di `app/js/tour.js` (`WHATS_NEW`), gambar
 
 ## Berikutnya (belum dirilis)
 
+## 1.12.8 — 29 Nov 2026
+
+### Ringkasan
+- Koleksi kini bisa menampung hingga 10.000 komik (sebelumnya 2.000)
+- Lonceng notifikasi kini bisa dipasang di 150 komik (sebelumnya 100)
+
+### Detail
+- `library_guard`: batas koleksi 2000 → 10000, lonceng 100 → 150 (sudah diterapkan di database cloud; database lokal lewat SQL Editor)
+- `pull()`: koleksi diambil per 1000 baris (`limit=1000&offset=…`, urut `added_at.desc,comic_id.asc`) sampai 10.000, karena PostgREST memotong jawaban di 1000 baris
+
 ## 1.12.7 — 29 Nov 2026
 
 ### Ringkasan
