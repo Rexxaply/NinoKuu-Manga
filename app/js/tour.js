@@ -7,6 +7,14 @@ import { esc, icon } from "./ui.js";
 
 // Isi per versi. Slide: img = nama file di img/new/ (tanpa .webp).
 export const WHATS_NEW = {
+  "1.13.0": {
+    title: "Yang baru di Ninokuu 1.13",
+    intro: "Mode hemat kuota untuk halaman chapter.",
+    features: [
+      ["Hemat kuota", "Setengah halaman chapter kini diambil dalam ukuran lebih kecil, jadi kuota internet lebih hemat dengan gambar yang tetap enak dibaca. Bisa dimatikan di Lainnya → Pengaturan → Hemat kuota."],
+    ],
+    fixes: [],
+  },
   "1.12.0": {
     title: "Yang baru di Ninokuu 1.12",
     intro: "Tombol jeda gulir otomatis, tombol Bagikan di menu bacaan, dan menu Lainnya yang lebih ringkas.",
