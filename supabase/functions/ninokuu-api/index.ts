@@ -11,7 +11,7 @@
 // kalau satu sumber rusak, isi secret KOMIKU_SITE / KIRYUU_SITE / SHNGM_SITE / WEST_SITE dengan domain barunya.
 import { createClient } from "npm:@supabase/supabase-js@2.76.1";
 
-const VERSION = "1.8.0";
+const VERSION = "1.9.0";
 const NAME = "ninokuu-api";
 const SOURCES = ["komiku", "kiryuu", "shinigami", "westmanga", "bacakomik"] as const;
 type Source = typeof SOURCES[number];
@@ -221,6 +221,33 @@ function komikuImgHost(u: URL): URL | null {
 // Sejak 1.4.0 aplikasi memuat gambar langsung dari situs aslinya; proxy hanya cadangan bila itu gagal.
 // Rem darurat lewat secret IMG_PROXY: "on" (bawaan) · "cover" (hanya sampul) · "off" (matikan semua).
 const IMG_PROXY = (Deno.env.get("IMG_PROXY") || "on").trim().toLowerCase();
+// Pengecil gambar halaman (hemat kuota HP). Hanya aktif di server yang punya tenaga cukup (mis. laptop sendiri):
+// secret IMG_RESIZE=on. Di Cloud tidak aktif, dan aplikasi diberi tahu lewat respons "pages" (rz).
+const IMG_RESIZE = (Deno.env.get("IMG_RESIZE") || "off").trim().toLowerCase() === "on";
+const RESIZE_MAX_PARALLEL = Math.max(1, Number(Deno.env.get("IMG_RESIZE_PARALLEL")) || 2);   // beban laptop dibatasi
+let resizing = 0;
+let magickMod: any = null;
+async function loadMagick() {
+  if (magickMod) return magickMod;
+  const ver = "npm:@imagemagick/magick-wasm@0.0.30";
+  const m = await import(ver);
+  await m.initialize(await Deno.readFile(new URL("magick.wasm", import.meta.resolve(ver))));
+  return (magickMod = m);
+}
+// kecilkan ke lebar w (WebP, kualitas q). Mengembalikan null bila tidak perlu / gagal → pemanggil mengirim gambar asli.
+async function shrink(bytes: Uint8Array, w: number, q: number): Promise<Uint8Array | null> {
+  try {
+    const m = await loadMagick();
+    const out: Uint8Array | null = m.ImageMagick.read(bytes, (img: any) => {
+      if (img.width <= w) return null;
+      const h = Math.round(img.height * w / img.width);
+      if (h > 16000) return null;                     // batas tinggi WebP; strip sangat panjang dikirim asli
+      img.resize(w, h); img.quality = q;
+      return img.write(m.MagickFormat.WebP, (d: Uint8Array) => d.slice());
+    });
+    return out && out.length < bytes.length * 0.92 ? out : null;
+  } catch { return null; }
+}
 // batasi byte yang dialirkan ke klien: gambar yang ternyata lebih besar dari batas dihentikan di tengah jalan
 function capStream(body: ReadableStream<Uint8Array>, max: number) {
   let n = 0;
@@ -228,7 +255,7 @@ function capStream(body: ReadableStream<Uint8Array>, max: number) {
     transform(chunk, ctl) { n += chunk.length; if (n > max) ctl.error(new Error("gambar terlalu besar")); else ctl.enqueue(chunk); },
   }));
 }
-async function proxyImage(u: string, ref: string, sig: string, cover: boolean, signal?: AbortSignal) {
+async function proxyImage(u: string, ref: string, sig: string, cover: boolean, signal?: AbortSignal, w = 0, q = 0) {
   if (IMG_PROXY === "off" || (IMG_PROXY === "cover" && !cover)) return json({ error: "proxy gambar dimatikan (IMG_PROXY)" }, 403);
   if (!u || !sig || !(await checkSig(u, ref, sig, cover))) return json({ error: "tanda tangan gambar tidak valid" }, 403);
   let url: URL;
@@ -245,6 +272,19 @@ async function proxyImage(u: string, ref: string, sig: string, cover: boolean, s
   const len = Number(r.headers.get("Content-Length"));
   if (Number.isFinite(len) && len > WEB_MAX_IMG) { await r.body?.cancel().catch(() => {}); return json({ error: "gambar terlalu besar" }, 413); }
   if (!r.body) return json({ error: "gambar kosong" }, 502);
+  // hemat kuota HP: kecilkan bila diminta (w) dan server mengizinkan; terlalu sibuk / gagal → kirim gambar asli
+  if (IMG_RESIZE && !cover && w >= 300 && w <= 1600 && /^image\/(jpe?g|png|webp)/i.test(type) && resizing < RESIZE_MAX_PARALLEL) {
+    resizing++;
+    try {
+      const buf = new Uint8Array(await new Response(capStream(r.body, WEB_MAX_IMG)).arrayBuffer());
+      const small = buf.length > 60 * 1024 ? await shrink(buf, w, Math.min(90, Math.max(30, q || 60))) : null;
+      const body = small || buf;
+      return new Response(body, { status: 200, headers: {
+        ...CORS, "Content-Type": small ? "image/webp" : (type || "image/jpeg"), "Cache-Control": "public, max-age=86400",
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "X-Nk-Resized": small ? `${buf.length}>${small.length}` : "0",
+      } });
+    } finally { resizing--; }
+  }
   // dialirkan (tanpa menampung seluruh gambar di memori); Content-Length bisa dibohongi, jadi byte dihitung juga
   return new Response(capStream(r.body, WEB_MAX_IMG), { status: 200, headers: {
     ...CORS, "Content-Type": type || "image/jpeg", "Cache-Control": cover ? "public, max-age=604800" : "public, max-age=86400",
@@ -953,7 +993,7 @@ async function chaptersOf(src: Source, id: string): Promise<Chapter[]> {
 async function pages(src: Source, chapterId: string) {
   const r = src === "shinigami" ? await shngPages(chapterId) : src === "komiku" ? await komikuPages(chapterId) : src === "kiryuu" ? await kiryuuPages(chapterId) : src === "bacakomik" ? await bkPages(chapterId) : await westPages(chapterId);
   if (!r.images.length) throw webErr("Tidak menemukan gambar di chapter ini. Mungkin chapter terkunci atau situsnya berubah.", 422);
-  return { ref: r.ref, images: await Promise.all(r.images.map(async (u) => ({ u, p: await signImg(u, r.ref) }))) };
+  return { ref: r.ref, rz: IMG_RESIZE, images: await Promise.all(r.images.map(async (u) => ({ u, p: await signImg(u, r.ref) }))) };
 }
 
 /* ---------- Firebase Cloud Messaging ---------- */
@@ -1367,10 +1407,10 @@ Deno.serve(async (req) => {
   try {
     if (req.method === "GET") {
       const img = url.searchParams.get("img");
-      if (img) return await proxyImage(img, url.searchParams.get("ref") || "", url.searchParams.get("sig") || "", url.searchParams.get("c") === "1", req.signal);
+      if (img) return await proxyImage(img, url.searchParams.get("ref") || "", url.searchParams.get("sig") || "", url.searchParams.get("c") === "1", req.signal, Number(url.searchParams.get("w")) || 0, Number(url.searchParams.get("q")) || 0);
       let fcmProject: string | null = null;
       try { fcmProject = JSON.parse(Deno.env.get("FCM_SERVICE_ACCOUNT") || "null")?.project_id || null; } catch { fcmProject = "json-tidak-valid"; }
-      return json({ ok: true, name: FN_NAME, dev: IS_DEV(), version: VERSION, sources: SOURCES, serverKey: !!SERVICE_KEY, fcm: !!Deno.env.get("FCM_SERVICE_ACCOUNT"), fcmProject });
+      return json({ ok: true, name: FN_NAME, dev: IS_DEV(), version: VERSION, sources: SOURCES, serverKey: !!SERVICE_KEY, resize: IMG_RESIZE, fcm: !!Deno.env.get("FCM_SERVICE_ACCOUNT"), fcmProject });
     }
     if (!SERVICE_KEY) return json({ error: "Edge Function tidak menemukan kunci server Supabase (SUPABASE_SERVICE_ROLE_KEY)." }, 500);
     await applySourceConfig().catch(() => {});

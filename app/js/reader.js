@@ -13,6 +13,9 @@ export function bindReader(c) { ({ parse, cachedDetail, view, back, backTo, chap
 
 /* ---------- Pembaca (gulir atau slide), tampilan sama seperti prototipe ---------- */
 const pagesMem = new Map(), pagesWait = new Map();
+// Hemat kuota: lebar & kualitas gambar halaman yang dikecilkan server (hanya bila server melapor rz = bisa mengecilkan)
+const SAVER_W = 720, SAVER_Q = 60;
+const saverOn = (p) => !!p?.rz && S.state.settings.dataSaver !== "off";
 // daftar halaman chapter: dari ingatan (30 mnt), atau ikut menunggu permintaan yang sedang berjalan (mis. dimulai saat
 // jari baru menyentuh baris chapter), atau minta ke server. Dipakai pembaca & pengambilan awal.
 export function pagesLoad(src, chId) {
@@ -214,18 +217,26 @@ export async function vReader(src, id, chId) {
   const near = (i) => i >= at0 - 5 && i <= at0;   // indeks 0-based: halaman tujuan & 4 sebelumnya (yang ikut termuat di dekat layar)
   // Situs yang menolak dimuat langsung (mis. Shinigami butuh Referer) diambil lewat jaringan HP di sini juga, jadi gambar
   // halaman tujuan sudah ada saat pembaca digambar (sebelumnya: layar hitam sampai jalur cadangan selesai).
-  const preOne = async (im) => {
+  const preOne = async (im, i) => {
     if (im.local) { const x = new Image(); x.src = im.u; return x.decode().catch(() => {}); }
+    // halaman yang nanti dimuat lewat pengecil: pra-muat versi kecilnya (bukan yang asli, supaya tidak mengunduh dua kali)
+    if (im.p && saverOn(p) && i % 2 === 0) { const x = new Image(); x.referrerPolicy = "no-referrer"; x.src = api.pageUrl(im.p) + "&w=" + SAVER_W + "&q=" + SAVER_Q; return x.decode().catch(() => {}); }
     const { src: u, d } = N.imgParts(im.u), direct = d || (/^https:\/\//i.test(u) ? u : "");
     if (direct && N.nativeFirst(direct)) return N.imageViaNative(direct, p.ref || "").catch(() => {});
     const x = new Image(); x.referrerPolicy = "no-referrer"; x.src = u;
     try { await x.decode(); } catch { if (N.isApp && direct) await N.imageViaNative(direct, p.ref || "").catch(() => {}); }
   };
   const preIdx = new Set(p.images.map((_, i) => i).filter((i) => i < 2 || near(i)).slice(0, 8));
-  if (preIdx.size) await Promise.race([Promise.all([...preIdx].map((i) => preOne(p.images[i]))), new Promise((r) => setTimeout(r, 1000))]);
+  if (preIdx.size) await Promise.race([Promise.all([...preIdx].map((i) => preOne(p.images[i], i))), new Promise((r) => setTimeout(r, 1000))]);
   if (parse().name !== "reader" || myR !== readerSeq) return;
   const imgs = p.images.map((im, i) => {
     let a = im.local ? `src="${esc(im.u)}"` : N.imgAttrs(im.u, { ref: p.ref || "", px: im.p ? api.pageUrl(im.p) : "" });
+    // Hemat kuota (setengah): halaman bernomor ganjil (indeks genap) diambil lewat server yang mengecilkannya;
+    // halaman lain tetap dimuat langsung dari situs asal. Server tidak mendukung / gagal → gambar asli (lihat imgFallback).
+    if (!im.local && im.p && saverOn(p) && i % 2 === 0) {
+      const o = N.imgParts(im.u), orig = o.d || o.src;
+      if (/^https:\/\//i.test(orig)) a = `src="${esc(api.pageUrl(im.p) + "&w=" + SAVER_W + "&q=" + SAVER_Q)}" data-d="${esc(orig)}" data-ref="${esc(p.ref || "")}" data-px="${esc(orig)}"`;
+    }
     // sudah diambil lewat jaringan HP saat pra-muat → langsung pakai hasilnya (tanpa percobaan langsung yang gagal dulu)
     const b = !im.local && N.blobFor(N.imgParts(im.u).d || N.imgParts(im.u).src);
     if (b) a = a.replace(/^src="[^"]*"/, `src="${b}" data-fb="1"`);

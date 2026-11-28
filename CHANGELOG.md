@@ -14,6 +14,16 @@ Isi pop-up "Yang baru" di aplikasi ada di `app/js/tour.js` (`WHATS_NEW`), gambar
 
 ## Berikutnya (belum dirilis)
 
+## 1.13.0 — 29 Nov 2026
+
+### Ringkasan
+- Baru: pengaturan "Hemat kuota". Setengah halaman chapter kini diambil dalam ukuran lebih kecil, jadi kuota internet lebih hemat (sedikit kurang tajam). Bisa dimatikan di Pengaturan.
+
+### Detail
+- Edge Function 1.9.0: `proxyImage` menerima `w` (300–1600) dan `q` (30–90); bila secret `IMG_RESIZE=on` gambar JPEG/PNG/WebP > 60 KB dikecilkan ke WebP lewat `@imagemagick/magick-wasm` (dimuat malas). Maks `IMG_RESIZE_PARALLEL` (bawaan 2) pengecilan bersamaan; lebih dari itu, gagal, tinggi > 16000 px, atau hasil tidak lebih kecil dari 92% → gambar asli. Sampul tidak dikecilkan (sudah kecil). Respons `pages` memuat `rz` (server bisa mengecilkan) dan status GET memuat `resize`.
+- Aplikasi: setelan `dataSaver` ("half" bawaan / "off"). Hanya bila `pages.rz` benar: halaman berindeks genap (1, 3, 5, … menurut nomor tampil) memakai `pageUrl(p)&w=720&q=60`, cadangan `data-d`/`data-px` = alamat asli, jadi bila server gagal gambar tetap muncul dari situs asal. Pra-muat halaman awal memakai alamat yang sama (tanpa unduhan ganda). Unduhan chapter (`dl.js`) tetap ukuran asli.
+- Cloud: `IMG_RESIZE` tidak diisi → `rz` salah → perilaku lama.
+
 ## 1.12.8 — 29 Nov 2026
 
 ### Ringkasan
