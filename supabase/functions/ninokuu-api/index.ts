@@ -11,7 +11,7 @@
 // kalau satu sumber rusak, isi secret KOMIKU_SITE / KIRYUU_SITE / SHNGM_SITE / WEST_SITE dengan domain barunya.
 import { createClient } from "npm:@supabase/supabase-js@2.76.1";
 
-const VERSION = "1.9.0";
+const VERSION = "1.9.1";
 const NAME = "ninokuu-api";
 const SOURCES = ["komiku", "kiryuu", "shinigami", "westmanga", "bacakomik"] as const;
 type Source = typeof SOURCES[number];
@@ -236,17 +236,20 @@ async function loadMagick() {
 }
 // kecilkan ke lebar w (WebP, kualitas q). Mengembalikan null bila tidak perlu / gagal → pemanggil mengirim gambar asli.
 async function shrink(bytes: Uint8Array, w: number, q: number): Promise<Uint8Array | null> {
+  const t0 = Date.now();
   try {
     const m = await loadMagick();
     const out: Uint8Array | null = m.ImageMagick.read(bytes, (img: any) => {
-      if (img.width <= w) return null;
+      if (img.width <= w) { console.log(`resize lewati: lebar ${img.width} <= ${w}`); return null; }
       const h = Math.round(img.height * w / img.width);
-      if (h > 16000) return null;                     // batas tinggi WebP; strip sangat panjang dikirim asli
+      if (h > 16000) { console.log(`resize lewati: tinggi ${h} > 16000`); return null; }  // batas tinggi WebP; strip sangat panjang dikirim asli
       img.resize(w, h); img.quality = q;
       return img.write(m.MagickFormat.WebP, (d: Uint8Array) => d.slice());
     });
-    return out && out.length < bytes.length * 0.92 ? out : null;
-  } catch { return null; }
+    if (out && out.length < bytes.length * 0.92) { console.log(`resize ok: ${Math.round(bytes.length / 1024)}KB -> ${Math.round(out.length / 1024)}KB (w=${w} q=${q}) ${Date.now() - t0}ms`); return out; }
+    if (out) console.log(`resize lewati: hasil ${Math.round(out.length / 1024)}KB tidak lebih kecil dari ${Math.round(bytes.length / 1024)}KB`);
+    return null;
+  } catch (e: any) { console.log(`resize GAGAL: ${String(e?.message || e).slice(0, 200)} (${Date.now() - t0}ms)`); return null; }
 }
 // batasi byte yang dialirkan ke klien: gambar yang ternyata lebih besar dari batas dihentikan di tengah jalan
 function capStream(body: ReadableStream<Uint8Array>, max: number) {
@@ -273,6 +276,7 @@ async function proxyImage(u: string, ref: string, sig: string, cover: boolean, s
   if (Number.isFinite(len) && len > WEB_MAX_IMG) { await r.body?.cancel().catch(() => {}); return json({ error: "gambar terlalu besar" }, 413); }
   if (!r.body) return json({ error: "gambar kosong" }, 502);
   // hemat kuota HP: kecilkan bila diminta (w) dan server mengizinkan; terlalu sibuk / gagal → kirim gambar asli
+  if (w && IMG_RESIZE && resizing >= RESIZE_MAX_PARALLEL) console.log(`resize lewati: sibuk (${resizing}/${RESIZE_MAX_PARALLEL})`);
   if (IMG_RESIZE && !cover && w >= 300 && w <= 1600 && /^image\/(jpe?g|png|webp)/i.test(type) && resizing < RESIZE_MAX_PARALLEL) {
     resizing++;
     try {
