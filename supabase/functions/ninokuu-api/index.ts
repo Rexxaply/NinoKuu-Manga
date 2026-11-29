@@ -11,7 +11,7 @@
 // kalau satu sumber rusak, isi secret KOMIKU_SITE / KIRYUU_SITE / SHNGM_SITE / WEST_SITE dengan domain barunya.
 import { createClient } from "npm:@supabase/supabase-js@2.76.1";
 
-const VERSION = "1.9.0";
+const VERSION = "1.9.3";
 const NAME = "ninokuu-api";
 const SOURCES = ["komiku", "kiryuu", "shinigami", "westmanga", "bacakomik"] as const;
 type Source = typeof SOURCES[number];
@@ -226,27 +226,34 @@ const IMG_PROXY = (Deno.env.get("IMG_PROXY") || "on").trim().toLowerCase();
 const IMG_RESIZE = (Deno.env.get("IMG_RESIZE") || "off").trim().toLowerCase() === "on";
 const RESIZE_MAX_PARALLEL = Math.max(1, Number(Deno.env.get("IMG_RESIZE_PARALLEL")) || 2);   // beban laptop dibatasi
 let resizing = 0;
+let waiting = 0;
+const RESIZE_MAX_WAIT = 16;       // paling banyak gambar yang diunduh/mengantre sekaligus; lebih dari itu dikirim asli
+const RESIZE_WAIT_MS = 6000;      // paling lama menunggu giliran pengecil
 let magickMod: any = null;
 async function loadMagick() {
   if (magickMod) return magickMod;
-  const ver = "npm:@imagemagick/magick-wasm@0.0.30";
-  const m = await import(ver);
-  await m.initialize(await Deno.readFile(new URL("magick.wasm", import.meta.resolve(ver))));
+  // specifier harus tertulis lurus (bukan variabel) supaya paket npm ikut dibundel; tetap dimuat malas (hanya saat pertama dipakai)
+  const m = await import("npm:@imagemagick/magick-wasm@0.0.30");
+  const wasm = await Deno.readFile(new URL("magick.wasm", import.meta.resolve("npm:@imagemagick/magick-wasm@0.0.30")));
+  await m.initializeImageMagick(wasm);
   return (magickMod = m);
 }
 // kecilkan ke lebar w (WebP, kualitas q). Mengembalikan null bila tidak perlu / gagal → pemanggil mengirim gambar asli.
 async function shrink(bytes: Uint8Array, w: number, q: number): Promise<Uint8Array | null> {
+  const t0 = Date.now();
   try {
     const m = await loadMagick();
     const out: Uint8Array | null = m.ImageMagick.read(bytes, (img: any) => {
-      if (img.width <= w) return null;
+      if (img.width <= w) { console.log(`resize lewati: lebar ${img.width} <= ${w}`); return null; }
       const h = Math.round(img.height * w / img.width);
-      if (h > 16000) return null;                     // batas tinggi WebP; strip sangat panjang dikirim asli
+      if (h > 16000) { console.log(`resize lewati: tinggi ${h} > 16000`); return null; }  // batas tinggi WebP; strip sangat panjang dikirim asli
       img.resize(w, h); img.quality = q;
       return img.write(m.MagickFormat.WebP, (d: Uint8Array) => d.slice());
     });
-    return out && out.length < bytes.length * 0.92 ? out : null;
-  } catch { return null; }
+    if (out && out.length < bytes.length * 0.92) { console.log(`resize ok: ${Math.round(bytes.length / 1024)}KB -> ${Math.round(out.length / 1024)}KB (w=${w} q=${q}) ${Date.now() - t0}ms`); return out; }
+    if (out) console.log(`resize lewati: hasil ${Math.round(out.length / 1024)}KB tidak lebih kecil dari ${Math.round(bytes.length / 1024)}KB`);
+    return null;
+  } catch (e: any) { console.log(`resize GAGAL: ${String(e?.message || e).slice(0, 200)} (${Date.now() - t0}ms)`); return null; }
 }
 // batasi byte yang dialirkan ke klien: gambar yang ternyata lebih besar dari batas dihentikan di tengah jalan
 function capStream(body: ReadableStream<Uint8Array>, max: number) {
@@ -272,18 +279,30 @@ async function proxyImage(u: string, ref: string, sig: string, cover: boolean, s
   const len = Number(r.headers.get("Content-Length"));
   if (Number.isFinite(len) && len > WEB_MAX_IMG) { await r.body?.cancel().catch(() => {}); return json({ error: "gambar terlalu besar" }, 413); }
   if (!r.body) return json({ error: "gambar kosong" }, 502);
-  // hemat kuota HP: kecilkan bila diminta (w) dan server mengizinkan; terlalu sibuk / gagal → kirim gambar asli
-  if (IMG_RESIZE && !cover && w >= 300 && w <= 1600 && /^image\/(jpe?g|png|webp)/i.test(type) && resizing < RESIZE_MAX_PARALLEL) {
-    resizing++;
-    try {
-      const buf = new Uint8Array(await new Response(capStream(r.body, WEB_MAX_IMG)).arrayBuffer());
-      const small = buf.length > 60 * 1024 ? await shrink(buf, w, Math.min(90, Math.max(30, q || 60))) : null;
-      const body = small || buf;
-      return new Response(body, { status: 200, headers: {
-        ...CORS, "Content-Type": small ? "image/webp" : (type || "image/jpeg"), "Cache-Control": "public, max-age=86400",
-        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "X-Nk-Resized": small ? `${buf.length}>${small.length}` : "0",
-      } });
-    } finally { resizing--; }
+  // hemat kuota HP: kecilkan bila diminta (w) dan server mengizinkan. Gambar diunduh dulu (paralel), lalu menunggu giliran
+  // pengecil (maks. RESIZE_WAIT_MS); antrean penuh / terlalu lama / gagal → kirim gambar asli.
+  if (IMG_RESIZE && !cover && w >= 300 && w <= 1600 && /^image\/(jpe?g|png|webp)/i.test(type) && waiting < RESIZE_MAX_WAIT) {
+    waiting++;
+    let buf: Uint8Array;
+    try { buf = new Uint8Array(await new Response(capStream(r.body, WEB_MAX_IMG)).arrayBuffer()); } finally { waiting--; }
+    let small: Uint8Array | null = null;
+    if (buf.length > 60 * 1024) {
+      const t0 = Date.now();
+      waiting++;
+      while (resizing >= RESIZE_MAX_PARALLEL && Date.now() - t0 < RESIZE_WAIT_MS && !signal?.aborted) await new Promise((ok) => setTimeout(ok, 40));
+      waiting--;
+      if (resizing < RESIZE_MAX_PARALLEL && !signal?.aborted) {
+        const waited = Date.now() - t0;
+        if (waited > 300) console.log(`resize antre: ${waited}ms`);
+        resizing++;
+        try { small = await shrink(buf, w, Math.min(90, Math.max(30, q || 60))); } finally { resizing--; }
+      } else console.log(`resize lewati: antre penuh/lama (${Date.now() - t0}ms)`);
+    }
+    const body = small || buf;
+    return new Response(body, { status: 200, headers: {
+      ...CORS, "Content-Type": small ? "image/webp" : (type || "image/jpeg"), "Cache-Control": "public, max-age=86400",
+      "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "X-Nk-Resized": small ? `${buf.length}>${small.length}` : "0",
+    } });
   }
   // dialirkan (tanpa menampung seluruh gambar di memori); Content-Length bisa dibohongi, jadi byte dihitung juga
   return new Response(capStream(r.body, WEB_MAX_IMG), { status: 200, headers: {
