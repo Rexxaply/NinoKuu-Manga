@@ -14,7 +14,7 @@ export const state = {
   // autoHide: menu bacaan hilang saat menggulir · screenMode: "standard" | "fullscreen" (bilah status HP disembunyikan
   // saat layar bacaan diketuk) · nextDelay: jeda lanjut otomatis ke chapter berikutnya "off" | "1" | "2" | "3" | "5" (detik)
   // (menggantikan chapterEnd "menu"/"auto" sejak 1.8.3; bawaan 3 detik)
-  settings: { readMode: "scroll", updView: "list", searchView: "grid", autoHide: true, screenMode: "standard", nextDelay: "3", dataSaver: "half", ...api.lsGet("settings", {}) },
+  settings: { readMode: "scroll", updView: "list", searchView: "grid", autoHide: true, screenMode: "standard", nextDelay: "3", dataSaver: "off", ...api.lsGet("settings", {}) },
 };
 // Menulis koleksi + riwayat ke penyimpanan HP itu berat (seluruh data diubah ke teks & riwayat diurutkan) dan dulu
 // terjadi di setiap ganti halaman saat membaca. Kini digabung: paling sering sekali per 400 ms, dan langsung ditulis

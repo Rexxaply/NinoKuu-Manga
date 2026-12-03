@@ -913,9 +913,6 @@ async function vPage(name) {
   <section class="sec"><h2 class="cap">Tampilan</h2><div class="card col g12"><span class="b145">Mode efek avatar</span>
     ${seg([{ id: "Ringan", name: "Ringan" }, { id: "Normal", name: "Normal" }], S.state.settings.gfx || "Normal", "gfx", "s2")}
     <span class="mu xs lh">${(S.state.settings.gfx || "Normal") === "Ringan" ? "Partikel dikurangi; komet, aurora, dan awan nebula dimatikan. Hemat baterai, cocok untuk HP spek rendah." : "Bingkai avatar kosmik penuh dengan partikel dan animasi."}</span></div></section>
-  <section class="sec"><h2 class="cap">Hemat kuota</h2><div class="card col g12"><span class="b145">Halaman chapter</span>
-    ${seg([{ id: "half", name: "Setengah dikecilkan" }, { id: "off", name: "Asli semua" }], S.state.settings.dataSaver === "off" ? "off" : "half", "saver", "s2")}
-    <span class="mu xs lh">${S.state.settings.dataSaver === "off" ? "Semua halaman dimuat langsung dari situs asal dengan ukuran aslinya." : "Setengah halaman diambil lewat server yang mengecilkan ukurannya (lebih hemat kuota, sedikit kurang tajam). Sisanya dimuat langsung. Bila server tidak bisa mengecilkan, semua halaman tetap asli."}</span></div></section>
   <section class="sec"><h2 class="cap">Bacaan</h2><div class="group" id="setRead">${readPrefs("rtog")}</div></section></div><div class="pad-nav"></div>`;
     };
     draw();

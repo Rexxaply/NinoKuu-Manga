@@ -14,6 +14,18 @@ Isi pop-up "Yang baru" di aplikasi ada di `app/js/tour.js` (`WHATS_NEW`), gambar
 
 ## Berikutnya (belum dirilis)
 
+## 1.13.1 — 3 Des 2026
+
+### Ringkasan
+- Pindah ke server baru: semua pengguna perlu masuk ulang satu kali (akun dan password tetap sama)
+- Pengaturan "Hemat kuota" dihapus karena tidak lagi dipakai
+
+### Detail
+- Server utama pindah ke Supabase Cloud (`SUPABASE_URL`/`SUPABASE_ANON_KEY` di GitHub Secrets → cloud; tidak ada `FALLBACK_*`). Data disalin lewat `supabase/sync/sync.sh`; `sync-schema.sql` dijalankan ulang di dua sisi (tabel `nn_*` ikut tercatat).
+- `IMG_PROXY=cover` di Cloud (sampul saja lewat proxy; halaman chapter tidak pernah lewat Supabase). `IMG_RESIZE` tetap mati di Cloud, jadi pengecil gambar tidak aktif.
+- Pengaturan `dataSaver`: bawaan jadi "off" dan bagian "Hemat kuota" dihapus dari Pengaturan (kode `saverOn` tetap, tidak aktif tanpa `rz`).
+- Cron notifikasi kembali ke Supabase Cron Cloud; cron lokal (`ninokuu-cron.sh`) dimatikan.
+
 ## 1.13.0 — 29 Nov 2026
 
 ### Ringkasan
