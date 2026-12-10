@@ -41,6 +41,8 @@ set search_path = ''
 as $$
 declare t text;
 begin
+  -- kunci per pengguna SEBELUM pengecekan, supaya request paralel diproses satu per satu (kunci sama dengan grant_exp)
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('exp:' || new.user_id::text));
   select h.title into t from public.history h where h.user_id = new.user_id and h.source = new.source and h.comic_id = new.comic_id;
   if exists (select 1 from public.read_log r where r.user_id = new.user_id and (r.source, r.comic_id, r.chapter) <> (new.source, new.comic_id, new.chapter)
              and r.read_at > new.read_at - interval '15 seconds') then
