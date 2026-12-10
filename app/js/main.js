@@ -377,7 +377,7 @@ function closeNotif() {
   $("[data-act=bell]")?.setAttribute("aria-expanded", "false");
 }
 
-/* ---------- foto profil: maks 10 MB, dipotong persegi 512 px (WebP), foto lama langsung dihapus ---------- */
+/* ---------- foto profil: maks 10 MB, dipotong persegi 512 px (WebP), foto lama langsung dihapus; GIF (maks 3 MB) dipakai apa adanya ---------- */
 const AV_MAX = 10 * 1024 * 1024;
 async function squareWebp(file, size = 512) {
   const bmp = await createImageBitmap(file);
@@ -391,15 +391,19 @@ async function squareWebp(file, size = 512) {
 async function setAvatar(file) {
   const uid = api.userId(), old = S.state.profile?.avatar_path || null;
   let path = null;
+  const rm = (x) => !x ? Promise.resolve() : api.isR2Url(x) ? api.removeR2(x) : /^https?:\/\//i.test(x) ? Promise.resolve() : api.removeFile("avatars", x);
   if (file) {
-    const { blob, ext } = await squareWebp(file);
-    path = `${uid}/${Date.now()}.${ext}`;
-    await api.upload("avatars", path, new File([blob], "foto." + ext, { type: blob.type }));
+    if (file.type === "image/gif") path = await api.uploadAvatarGif(file);      // GIF dipakai apa adanya supaya tetap bergerak (R2, sama seperti NinoNime)
+    else {
+      const { blob, ext } = await squareWebp(file);
+      path = `${uid}/${Date.now()}.${ext}`;
+      await api.upload("avatars", path, new File([blob], "foto." + ext, { type: blob.type }));
+    }
   }
   try { await api.rest(`profiles?id=eq.${uid}`, { method: "PATCH", body: { avatar_path: path }, prefer: "return=minimal" }); }
-  catch (e) { if (path) api.removeFile("avatars", path).catch(() => {}); throw e; }
+  catch (e) { if (path) rm(path).catch(() => {}); throw e; }
   // foto lama tidak dipakai lagi → hapus agar penyimpanan tetap hemat
-  if (old && old !== path) api.removeFile("avatars", old).catch(() => {});
+  if (old && old !== path) rm(old).catch(() => {});
   await S.loadProfile();
 }
 function openPhoto() {

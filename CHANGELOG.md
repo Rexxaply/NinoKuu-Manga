@@ -14,6 +14,17 @@ Isi pop-up "Yang baru" di aplikasi ada di `app/js/tour.js` (`WHATS_NEW`), gambar
 
 ## Berikutnya (belum dirilis)
 
+## 1.13.2 — 10 Des 2026
+
+### Ringkasan
+- Baru: foto profil bisa berupa GIF (maks 3 MB)
+- Perbaikan: foto profil yang diganti lewat NinoNime kini tampil di Ninokuu, tidak lagi kosong
+
+### Detail
+- `publicUrl` mengembalikan nilai `http(s)://` apa adanya (avatar GIF dari NinoNime disimpan sebagai URL R2 penuh di `profiles.avatar_path`, sebelumnya disambung ke URL bucket sehingga rusak).
+- `api.uploadAvatarGif`: PUT ke `upload.ninokuu.site/upload?kind=avatar` (Bearer token Supabase) → `https://stiker.ninokuu.site/<key>`; `removeR2` menghapus avatar R2 lama. `setAvatar` mengunggah GIF apa adanya, format lain tetap lewat `squareWebp` ke bucket `avatars`.
+- CSP `connect-src` ditambah `https://upload.ninokuu.site`. Worker `ninonime-stickers` perlu CORS (OPTIONS 204, GET/PUT/DELETE, header authorization/content-type).
+
 ## 1.13.1 — 3 Des 2026
 
 ### Ringkasan

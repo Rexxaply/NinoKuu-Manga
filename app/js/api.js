@@ -217,7 +217,30 @@ export async function removeFiles(bucket, paths) {
     if (!r.ok) throw await readErr(r);
   }
 }
-export const publicUrl = (bucket, path) => `${BASE}/storage/v1/object/public/${bucket}/${path.split("/").map(encodeURIComponent).join("/")}`;
+// avatar_path bisa berupa jalur bucket Supabase (foto biasa) ATAU alamat penuh https://… (avatar GIF di R2, dipakai juga oleh NinoNime)
+export const publicUrl = (bucket, path) => /^https?:\/\//i.test(path) ? path : `${BASE}/storage/v1/object/public/${bucket}/${path.split("/").map(encodeURIComponent).join("/")}`;
+
+/* ---------- avatar GIF di Cloudflare R2 (Worker yang sama dengan NinoNime; token Supabase yang sama) ---------- */
+const R2_API = "https://upload.ninokuu.site", R2_PUBLIC = "https://stiker.ninokuu.site";
+export const AV_GIF_MAX = 3 * 1000 * 1000;
+export const isR2Url = (u) => typeof u === "string" && u.startsWith(R2_PUBLIC + "/");
+export async function uploadAvatarGif(file) {
+  const t = await accessToken();
+  if (!t) throw new ApiError("Masuk dulu untuk mengunggah.", 401);
+  if (file.size > AV_GIF_MAX) throw new ApiError(`GIF avatar terlalu besar (${(file.size / 1e6).toFixed(1)} MB). Maksimal ${AV_GIF_MAX / 1e6} MB.`);
+  let r;
+  try { r = await fetch(`${R2_API}/upload?kind=avatar`, { method: "PUT", headers: { Authorization: "Bearer " + t, "Content-Type": "image/gif" }, body: file }); }
+  catch { throw new ApiError("Server gambar tidak terjangkau dari jaringan ini. Coba lagi."); }
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j?.key) throw new ApiError(j?.error || `Gagal mengunggah (HTTP ${r.status}).`, r.status);
+  return `${R2_PUBLIC}/${j.key}`;
+}
+// hapus berkas milik sendiri di R2 (alamat selain milik R2 diabaikan; galat diabaikan, berkas yatim tidak berbahaya)
+export async function removeR2(url) {
+  if (!isR2Url(url)) return;
+  const t = await accessToken(); if (!t) return;
+  try { await fetch(`${R2_API}/object/${url.slice(R2_PUBLIC.length + 1)}`, { method: "DELETE", headers: { Authorization: "Bearer " + t } }); } catch {}
+}
 export const userId = () => session?.user?.id || null;
 
 /* ---------- Edge Function ninokuu-api ---------- */
