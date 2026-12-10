@@ -14,6 +14,18 @@ Isi pop-up "Yang baru" di aplikasi ada di `app/js/tour.js` (`WHATS_NEW`), gambar
 
 ## Berikutnya (belum dirilis)
 
+## 1.13.3 — 11 Des 2026
+
+### Ringkasan
+- Baru: tangga level baru sampai Lv. 99 (500.000 EXP), sama dengan NinoNime
+- EXP baca chapter naik jadi +5 per chapter
+- Level di atas Lv. 20 bisa berubah mengikuti tangga baru (EXP kamu tidak berkurang)
+
+### Detail
+- `need(lv)` di `store.js` diganti tangga berjenjang (Lv 1–20 +40/level, 20–50 +125, 50–80 +140, 80–90 +160, 90–95 +220, 95–98 +300, 98→99 13.425); total Lv 99 = 500.000, identik dengan `Level.kt` NinoNime. Level tidak disimpan di database, jadi tanpa migrasi.
+- Baca chapter: `grant_exp('read')` 3 → 5 EXP (batas 100 chapter/hari tetap). `award_read_exp` tidak memberi EXP bila chapter lain sudah dicatat < 15 detik sebelumnya; klien (`reader.js`) baru mengklaim setelah chapter terbuka ≥ 15 detik (dijadwalkan ulang bila akhir chapter terlihat lebih cepat, dibatalkan saat pindah chapter) dan menjaga jarak antar klaim ≥ 15,5 detik.
+- SQL: `supabase/sql/ninokuu-read-exp.sql` (jalankan sekali di Cloud; jangan jalankan ulang `ninokuu-schema.sql` utuh). Teks tab Tangga disamakan dengan NinoNime (Lv. 99 = "500.000+").
+
 ## 1.13.2 — 10 Des 2026
 
 ### Ringkasan

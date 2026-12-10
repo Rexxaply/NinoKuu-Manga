@@ -15,7 +15,7 @@ export const BONUS7 = 50;
 export const RULES = [
   { k: "login", ic: "cal", t: "Login harian", d: "Minggu 1: 10–40 EXP · tiap minggu +10 per hari (maks minggu ke-4: 40–70)", amt: "+10–70", cap: 1 },
   { k: "streak7", ic: "flame", t: "7 hari beruntun", d: "Bonus tiap akhir minggu (Day 7, 14, 21, …)", amt: "+50", cap: 7 },
-  { k: "read", ic: "book", t: "Baca chapter sampai habis", d: "Sekali per chapter", amt: "+3", cap: 100 },
+  { k: "read", ic: "book", t: "Baca chapter sampai habis", d: "Sekali per chapter", amt: "+5", cap: 100 },
   { k: "like_comic", ic: "thumb", t: "Like seri komik", d: "Sekali per komik", amt: "+5", cap: 20 },
   { k: "like_chapter", ic: "thumb", t: "Like chapter", d: "Sekali per chapter", amt: "+3", cap: 30 },
   { k: "library", ic: "bookmark", t: "Simpan komik ke koleksi", d: "Sekali per komik", amt: "+3", cap: 20 },
@@ -163,10 +163,10 @@ function ladderHtml(lv, L) {
   for (let i = 1; i <= 99; i++) {
     const t = S.levelOf({ exp: totalFor(i) });
     chips.push(`<div class="lad ${i === lv.lv ? "cur" : ""} ${i < lv.lv ? "past" : ""}" data-lv="${i}"><b>Lv.${i}</b>${rankBadge(t, "xs")}
-      <span class="xs">${num(totalFor(i))} EXP</span><span class="mu xs">${i < 99 ? `+${num(S.need(i))} ke Lv.${i + 1}` : "Maksimal"}</span></div>`);
+      <span class="xs">${num(totalFor(i))} EXP</span><span class="mu xs">${i < 99 ? `+${num(S.need(i))} ke Lv.${i + 1}` : "500.000+"}</span></div>`);
   }
   return `<div class="card col g6"><span class="row g8"><span class="gold">${icon("chart", 18, 2)}</span><b>Tangga level</b></span>
-    <span class="mu xs lh">Angka EXP = total yang dibutuhkan untuk mencapai level itu. Tiap level butuh 40 EXP lebih banyak dari level sebelumnya.</span></div>
+    <span class="mu xs lh">Total EXP yang dibutuhkan tiap level. Makin tinggi level, makin besar EXP yang diperlukan.</span></div>
   <div class="lad-row" id="ladRow">${chips.join("")}</div>
   <h2 class="cap">Tangga rank</h2>
   <div class="group">${L.RANK_INFO.map(([n, a, b, c, t], i) => `<div class="rank-row ${i === lv.ri ? "cur" : ""} ${i > lv.ri ? "lock" : ""}">${L.avatarHtml(S.state.profile, lv, 46, { tier: t, ini: S.state.profile?.name || n, noMedal: true })}

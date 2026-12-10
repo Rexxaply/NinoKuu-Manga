@@ -286,6 +286,11 @@ declare t text;
 begin
   -- judul diambil dari riwayat baca (untuk tampilan Riwayat EXP); aturan EXP ada di grant_exp (bagian 13)
   select h.title into t from public.history h where h.user_id = new.user_id and h.source = new.source and h.comic_id = new.comic_id;
+  -- pengaman: chapter lain sudah dicatat < 15 detik sebelumnya → baris tetap tersimpan (tidak bisa diklaim ulang) tapi tanpa EXP
+  if exists (select 1 from public.read_log r where r.user_id = new.user_id and (r.source, r.comic_id, r.chapter) <> (new.source, new.comic_id, new.chapter)
+             and r.read_at > new.read_at - interval '15 seconds') then
+    return null;
+  end if;
   perform public.grant_exp(new.user_id, 'read', null, pg_catalog.concat_ws(' · ', t, 'Ch. ' || new.chapter));
   return null;
 end;
@@ -1202,7 +1207,7 @@ declare
   amt integer; cap integer; n integer;
   day_start timestamptz := (public.wib_today()::timestamp) at time zone 'Asia/Jakarta';
 begin
-  select r.a, r.c into amt, cap from (values ('read', 3, 100), ('like_comic', 5, 20), ('like_chapter', 3, 30), ('library', 3, 20))
+  select r.a, r.c into amt, cap from (values ('read', 5, 100), ('like_comic', 5, 20), ('like_chapter', 3, 30), ('library', 3, 20))
     as r(k, a, c) where r.k = p_kind;
   if amt is null or p_uid is null then return 0; end if;
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('exp:' || p_uid::text));

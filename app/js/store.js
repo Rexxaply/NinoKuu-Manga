@@ -42,7 +42,15 @@ export const RANK_LIST = [
   ["Hero of Legend", 76, 87, "#FF9CC0", 7], ["Dragon Emperor", 88, 99, "#F2B33D", 8],
 ];
 export const RANKS = RANK_LIST.map((r) => r[0]);
-export const need = (lv) => 100 + lv * 40;
+// EXP untuk naik dari Lv `lv` ke Lv lv+1 (lv 1..98). HARUS identik dengan NinoNime (data/Level.kt). Total Lv 99 = 500.000.
+export const need = (lv) =>
+  lv < 20 ? 100 + 40 * lv :              // 140 … 860
+  lv < 50 ? 1000 + 125 * (lv - 20) :     // 1.000 … 4.625
+  lv < 80 ? 4765 + 140 * (lv - 50) :     // 4.765 … 8.825
+  lv < 90 ? 8985 + 160 * (lv - 80) :     // 8.985 … 10.425
+  lv < 95 ? 10645 + 220 * (lv - 90) :    // 10.645 … 11.525
+  lv < 98 ? 11825 + 300 * (lv - 95) :    // 11.825 … 12.425
+  13425;                                 // Lv 98 → 99
 const rankOf = (lv) => { let ri = 0; RANK_LIST.forEach((r, i) => { if (lv >= r[1]) ri = i; }); return ri; };
 export function levelOf(p = state.profile) {
   if (!p) return { lv: 1, rank: RANKS[0], tier: 0, ri: 0, cur: 0, need: need(1), max: false };

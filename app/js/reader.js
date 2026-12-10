@@ -6,6 +6,7 @@ import * as N from "./native.js";
 import * as DL from "./dl.js";
 import { roomCount, roomFor } from "./chat.js";
 import { esc, icon, $, $$, toast, ago, comicHref, readHref, errBox } from "./ui.js";
+let lastAwardAt = 0;   // waktu klaim EXP baca terakhir: jarak antar klaim ≥ 15,5 dtk (server menolak < 15 dtk, jadi ada selisih aman untuk jitter jaringan)
 
 // dari main.js (router, lembar, pengaturan, halaman lain) — diisi sekali lewat bindReader() sebelum halaman pertama tampil
 let parse, cachedDetail, view, back, backTo, chaptersHref, setActs, getDetail, typeFromTags, chLike, commentsHref, readPrefsCompact, soon, openSheet, closeSheet, sheet, setCleanup, choiceVal, openReport, flipToggle, flipChoice, goReplace, matchCh;
@@ -335,8 +336,17 @@ export async function vReader(src, id, chId) {
   S.markChRead(src, id, ch.id);
   if (!isLocal) S.saveHistory({ ...meta, page: resumeAt });
   // EXP baca: hanya setelah chapter dibaca sampai habis (akhir chapter terlihat)
-  let awarded = false;
-  const finish = () => { if (awarded) return; awarded = true; DL.markRead(src, id, ch.id); if (!isLocal) S.awardRead(src, id, ch.ch); };
+  // EXP baru diklaim setelah chapter terbuka ≥ 15 dtk (sama dengan batas server award_read_exp): akhir chapter yang terlihat lebih awal
+  // dijadwalkan ulang untuk sisa waktunya selama masih di chapter ini; pindah chapter cepat tidak mendapat EXP. Timer dibatalkan di setCleanup.
+  const READ_MIN_MS = 15000, openedAt = Date.now();
+  let awarded = false, marked = false, finishT = null;
+  const finish = () => {
+    if (awarded) return;
+    if (!marked) { marked = true; DL.markRead(src, id, ch.id); }
+    const now = Date.now(), left = Math.max(READ_MIN_MS - (now - openedAt), 15500 - (now - lastAwardAt));
+    if (left > 0) { if (!finishT) finishT = setTimeout(() => { finishT = null; finish(); }, left + 50); return; }
+    awarded = true; if (!isLocal) { lastAwardAt = Date.now(); S.awardRead(src, id, ch.ch); }
+  };
   const endEl = $(".r-endtxt, .r-endslide", box);   // (box, bukan rd: rd sesaat juga berisi salinan chapter lama yang sedang digeser keluar)
   let endIo = null;
   if (endEl && "IntersectionObserver" in window) {
@@ -926,7 +936,7 @@ export async function vReader(src, id, chId) {
     if (!slide) $$(".r-img", box).slice(0, resumeAt).forEach((im) => im.addEventListener("load", jump, { once: true }));   // semua halaman di atas tujuan: tingginya berubah saat termuat
     holdDone.then(() => { if (myR === readerSeq) toast(`Lanjut dari halaman ${resumeAt}`, 1800); });
   }
-  setCleanup(() => { lazyIo.disconnect(); clearInterval(stuckT); fsObs.disconnect(); clearTimeout(tapT); clearTimeout(nextT); cancelAnimationFrame(rafPos); endIo?.disconnect(); removeEventListener("online", onOnline); (parse().name === "reader" ? 0 : N.setFullscreen(false, false)); S.flushHistory(); });   // ke halaman lain: bilah status dikembalikan SEBELUM halaman baru digambar (tidak melompat setelahnya); pindah chapter: status layar tidak disentuh sama sekali sampai chapter baru tampil (dulu dilepas setelah 0,3 dtk → seluruh layar bergeser naik-turun saat chapter lambat dimuat)
+  setCleanup(() => { lazyIo.disconnect(); clearInterval(stuckT); fsObs.disconnect(); clearTimeout(tapT); clearTimeout(nextT); clearTimeout(finishT); cancelAnimationFrame(rafPos); endIo?.disconnect(); removeEventListener("online", onOnline); (parse().name === "reader" ? 0 : N.setFullscreen(false, false)); S.flushHistory(); });   // ke halaman lain: bilah status dikembalikan SEBELUM halaman baru digambar (tidak melompat setelahnya); pindah chapter: status layar tidak disentuh sama sekali sampai chapter baru tampil (dulu dilepas setelah 0,3 dtk → seluruh layar bergeser naik-turun saat chapter lambat dimuat)
   // jenis belum diketahui dari tag: periksa bentuk beberapa gambar pertama. Kebanyakan sangat tinggi
   // (tinggi > 1,8× lebar) → strip panjang manhwa/manhua: diingat, dan mode slide dialihkan ke scroll.
   if (!kind && !longStrip) {
