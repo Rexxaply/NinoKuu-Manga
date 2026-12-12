@@ -14,6 +14,15 @@ Isi pop-up "Yang baru" di aplikasi ada di `app/js/tour.js` (`WHATS_NEW`), gambar
 
 ## Berikutnya (belum dirilis)
 
+## 1.13.4 — 13 Des 2026
+
+### Ringkasan
+- Perbaikan: sampul Komiku tampil lagi
+
+### Detail
+- `thumbnail.komiku.org` tidak ada lagi di DNS; sampul dialihkan ke `thumbnail.komiku.to` (parser HP, sampul tersimpan, dan parser server).
+- Proxy gambar mencoba domain satunya bila gagal. Bagian server aktif setelah `ninokuu-api` di-deploy.
+
 ## 1.13.3 — 11 Des 2026
 
 ### Ringkasan

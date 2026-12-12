@@ -95,10 +95,12 @@ export async function nget(url, { headers = {}, type = "json" } = {}) {
 }
 // Hemat kuota (egress) Supabase: gambar sampul & halaman selalu dicoba langsung dari situs aslinya.
 // Alamat proxy ninokuu-api / ninokuu-api-dev (…?img=…&ref=…&sig=…) hanya dipakai sebagai cadangan terakhir.
+// thumbnail.komiku.org sudah tidak ada di DNS → .to (termasuk sampul lama yang tersimpan di koleksi & riwayat)
+const liveThumb = (u) => u.replace(/^https:\/\/thumbnail\.komiku\.(?!to\/)[a-z]+\//i, "https://thumbnail.komiku.to/");
 export function imgParts(url) {
   const s = String(url || "");
-  if (!/\/functions\/v1\/ninokuu-api(-dev)?\?/.test(s)) return { src: s, d: "", ref: "", px: "" };
-  const q = new URLSearchParams(s.slice(s.indexOf("?") + 1)), d = q.get("img") || "";
+  if (!/\/functions\/v1\/ninokuu-api(-dev)?\?/.test(s)) return { src: liveThumb(s), d: "", ref: "", px: "" };
+  const q = new URLSearchParams(s.slice(s.indexOf("?") + 1)), d = liveThumb(q.get("img") || "");
   return /^https:\/\//i.test(d) ? { src: d, d, ref: q.get("ref") || "", px: s } : { src: s, d: "", ref: "", px: "" };
 }
 // atribut <img>: src langsung + data cadangan (dipakai oleh penangan error di ui.js)
@@ -296,7 +298,7 @@ const KOMI = (() => {
   const txt = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
   const absU = (v, base) => { try { return new URL(v, base).href; } catch { return ""; } };
   const imgOf = (im, base) => { if (!im) return ""; for (const a of ["data-lazy-src", "data-src", "data-cfsrc", "data-original", "src"]) { const v = im.getAttribute(a); if (v && !/^data:/i.test(v) && !/\.(svg|gif)(\?|$)/i.test(v)) return absU(v, base); } return ""; };
-  const cover = (c, w) => { try { const u = new URL(c); const m = u.hostname.match(/^(thumbnail|img|cover)\.komiku\.([a-z]+)$/i); if (m) u.hostname = `${m[1].toLowerCase()}.komiku.org`; if (/^thumbnail\.komiku\./i.test(u.hostname)) { u.search = ""; u.searchParams.set("w", String(w)); } return u.href; } catch { return c; } };
+  const cover = (c, w) => { try { const u = new URL(c); const m = u.hostname.match(/^(thumbnail|img|cover)\.komiku\.([a-z]+)$/i); if (m) u.hostname = `${m[1].toLowerCase()}.komiku.${/^thumbnail$/i.test(m[1]) ? "to" : "org"}`; if (/^thumbnail\.komiku\./i.test(u.hostname)) { u.search = ""; u.searchParams.set("w", String(w)); } return u.href; } catch { return c; } };
   const chNum = (name, url) => { const m = name.match(/(?:chapter|chap|ch\.?|bab|episode|ep\.?)\s*[-:#]?\s*(\d+(?:[.,]\d+)?)/i) || url.match(/(?:chapter|ch|bab|episode|ep)[-_]?(\d+(?:[-.]\d+)?)\/?$/i) || name.match(/(\d+(?:\.\d+)?)/); return m ? m[1].replace(/[,-]/, ".").replace(/^0+(?=\d)/, "") : null; };
   const chTitle = (name) => (name.match(/^\s*(?:chapter|chap|ch\.?|bab|episode|ep\.?)?\s*[\d.,]+\s*[-–:]\s*(.+)$/i)?.[1] || "").trim();
   const MON = { jan: 0, feb: 1, mar: 2, apr: 3, mei: 4, may: 4, jun: 5, jul: 6, agu: 7, agt: 7, aug: 7, sep: 8, okt: 9, oct: 9, nov: 10, des: 11, dec: 11 };

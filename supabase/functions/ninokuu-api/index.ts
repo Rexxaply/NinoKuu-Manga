@@ -211,11 +211,18 @@ const komikuCover = (c: string, w = 300) => {
     return u.href;
   } catch { return c; }
 };
-// thumbnail.komiku.to / .id / … → thumbnail.komiku.org (null bila bukan gambar Komiku di domain lain)
+// Host gambar yang dipakai: sampul (thumbnail) → .to, sebab thumbnail.komiku.org sudah tidak ada di DNS (cek 13-12-2026);
+// img/cover → .org. null bila alamatnya sudah benar atau bukan gambar Komiku.
 function komikuImgHost(u: URL): URL | null {
   const m = u.hostname.toLowerCase().match(/^(thumbnail|img|cover)\.komiku\.([a-z]+)$/);
-  if (!m || m[2] === "org") return null;
-  const x = new URL(u.href); x.hostname = `${m[1]}.komiku.org`; return x;
+  const tld = m?.[1] === "thumbnail" ? "to" : "org";
+  if (!m || m[2] === tld) return null;
+  const x = new URL(u.href); x.hostname = `${m[1]}.komiku.${tld}`; return x;
+}
+// cadangan proxy bila gagal dimuat: host yang dipakai di atas; thumbnail.komiku.to sendiri → coba .org
+function komikuImgAlt(u: URL): URL | null {
+  if (u.hostname.toLowerCase() !== "thumbnail.komiku.to") return komikuImgHost(u);
+  const x = new URL(u.href); x.hostname = "thumbnail.komiku.org"; return x;
 }
 // Proxy gambar memakai kuota Egress Supabase (setiap byte gambar dikirim ulang dari server).
 // Sejak 1.4.0 aplikasi memuat gambar langsung dari situs aslinya; proxy hanya cadangan bila itu gagal.
@@ -269,8 +276,8 @@ async function proxyImage(u: string, ref: string, sig: string, cover: boolean, s
   try { url = safeUrl(u); } catch (e: any) { return json({ error: e.message }, 400); }
   const get = (x: URL) => fetchSafe(x, { signal, headers: { "User-Agent": WEB_UA, Accept: "image/avif,image/webp,image/*,*/*;q=0.8", ...(ref ? { Referer: ref } : {}) } }, 25000).then((v) => v.r).catch(() => null);
   let r = await get(url);
-  // server gambar Komiku di domain lain (mis. thumbnail.komiku.to) sering gagal → coba domain .org yang stabil
-  const alt = komikuImgHost(url);
+  // domain gambar Komiku bisa berganti / mati → coba domain satunya
+  const alt = komikuImgAlt(url);
   if ((!r || !r.ok) && alt) { await r?.body?.cancel().catch(() => {}); r = await get(alt); }
   if (!r || !r.ok) return json({ error: `gagal memuat gambar${r ? " (" + r.status + ")" : ""}` }, 502);
   const type = r.headers.get("Content-Type") || "";
