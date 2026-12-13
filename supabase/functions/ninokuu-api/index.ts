@@ -11,7 +11,7 @@
 // kalau satu sumber rusak, isi secret KOMIKU_SITE / KIRYUU_SITE / SHNGM_SITE / WEST_SITE dengan domain barunya.
 import { createClient } from "npm:@supabase/supabase-js@2.76.1";
 
-const VERSION = "1.9.3";
+const VERSION = "1.9.4";
 const NAME = "ninokuu-api";
 const SOURCES = ["komiku", "kiryuu", "shinigami", "westmanga", "bacakomik"] as const;
 type Source = typeof SOURCES[number];
@@ -419,9 +419,9 @@ function newestChapter(list: any[]) {
 
 type Status = "" | "ongoing" | "completed" | "hiatus";
 // Urutan yang didukung tiap sumber (dari ekstensi Mihon/Keiyoushi; yang tidak didukung → "update"):
-// komiku: update, popular · kiryuu: update, popular, az, za, rating · shinigami: update, popular, rating · westmanga: update, popular, az, za · bacakomik: update, popular, az, za
+// komiku: update, popular · kiryuu: update, popular · shinigami: update, popular, rating · westmanga: update, popular, az, za · bacakomik: update, popular, az, za
 type Sort = "update" | "popular" | "az" | "za" | "rating";
-const SORTS: Record<string, Sort[]> = { komiku: ["update", "popular"], kiryuu: ["update", "popular", "az", "za", "rating"], shinigami: ["update", "popular", "rating"], westmanga: ["update", "popular", "az", "za"], bacakomik: ["update", "popular", "az", "za"] };
+const SORTS: Record<string, Sort[]> = { komiku: ["update", "popular"], kiryuu: ["update", "popular"], shinigami: ["update", "popular", "rating"], westmanga: ["update", "popular", "az", "za"], bacakomik: ["update", "popular", "az", "za"] };
 type Opt = { sort: Sort; type: "" | "manga" | "manhwa" | "manhua"; limit: number; genres: string[]; status: Status };
 type Chapter = { id: string; ch: string | null; title: string; at: string | null; url: string };
 type Detail = { manga: { id: string; title: string; cover: string; desc: string; status: string; tags: string[]; author: string; url: string; views?: number | null; score?: number | null; age?: string | null; publisher?: string }; chapters: Chapter[]; more?: { offset: number } | null };
@@ -662,108 +662,143 @@ async function komikuPages(id: string) {
   return { ref: page.url, images: [...box.matchAll(/<img\b[^>]*>/gi)].map((m) => imgSrc(m[0], page.url)).filter((u) => u && !/komiku-promosi/i.test(u)) };
 }
 
-/* ---------- Kiryuu (WordPress NatsuId) ---------- */
-let KIRYUU_SITE = (Deno.env.get("KIRYUU_SITE") || "https://v7.kiryuu.to").replace(/\/+$/, "");
-const kiryuuJson = async (path: string) => (await webFetch(KIRYUU_SITE + path, { json: true, referer: KIRYUU_SITE + "/", headers: { "X-Requested-With": "XMLHttpRequest" } })).json();
-const kiryuuTerms = (m: any, tax: string): string[] => ((m?._embedded?.["wp:term"] || []) as any[][]).find((g) => g?.[0]?.taxonomy === tax)?.map((t: any) => decodeEnt(String(t?.name || ""))) || [];
-// Sampul Kiryuu: WordPress menyimpan beberapa ukuran. Diukur 18-11-2026 (Mercenary Enrollment): asli 480 px 56 KB,
-// "medium" 231 px 26 KB, "card-thumbnail" 320 px 43 KB. Daftar memakai medium, halaman komik card-thumbnail.
-const kiryuuCover = (m: any, size = "medium") => {
-  const fm = m?._embedded?.["wp:featuredmedia"]?.[0];
-  return String(fm?.media_details?.sizes?.[size]?.source_url || fm?.source_url || m?.yoast_head_json?.og_image?.[0]?.url || "");
-};
-let kiryuuNonce: string | null = null;
-async function kiryuuGetNonce(fresh = false) {
-  if (kiryuuNonce && !fresh) return kiryuuNonce;
-  const html = (await webFetch(`${KIRYUU_SITE}/wp-admin/admin-ajax.php?type=search_form&action=get_nonce`, { referer: KIRYUU_SITE + "/", headers: { "X-Requested-With": "XMLHttpRequest" } })).text;
-  const tag = html.match(/<input\b[^>]*name=["']search_nonce["'][^>]*>/i)?.[0];
-  const v = tag ? attr(tag, "value") : null;
-  if (!v) throw webErr("Kiryuu: gagal mengambil nonce pencarian", 502);
-  return (kiryuuNonce = v);
+/* ---------- Kiryuu (Laravel + Inertia.js; sebelumnya WordPress NatsuId) ---------- */
+// Sejak situs pindah ke https://kiryuu.net, setiap halaman HTML membawa seluruh datanya di <div id="app" data-page="{...JSON...}">.
+// Tidak ada lagi /wp-json maupun admin-ajax.php: kita cukup GET halamannya lalu baca `props`.
+//   GET /manga?page=N[&search=..][&type[0]=Manga|Manhwa|Manhua][&sort=popular]  → props.mangas.{data,current_page,last_page,next_page_url}
+//   GET /manga/{slug}                                                          → props.manga (+ props.manga.chapters, terbaru → lama)
+//   GET /manga/{slug}/chapter/{chapter_number}                                 → props.chapter.images[] (order, r2_url | image_path), props.prev/next
+//   GET /                                                                      → props.weekly (Top 10), props.recent (dipakai uji kesehatan)
+// ID komik = slug (stabil di URL situs). ID chapter = alamat penuh /manga/{slug}/chapter/{nomor}.
+const KIRYUU_DEFAULT_SITE = "https://kiryuu.net";
+let KIRYUU_SITE = (Deno.env.get("KIRYUU_SITE") || KIRYUU_DEFAULT_SITE).replace(/\/+$/, "");
+const kiryuuRef = () => KIRYUU_SITE + "/";
+const kiryuuStr = (v: unknown) => (v == null ? "" : String(v));
+// Ambil props Inertia dari satu halaman Kiryuu. GET biasa (tanpa X-Inertia / XSRF): balasannya HTML penuh dengan data-page.
+// Hasil disimpan singkat (60 dtk) supaya Beranda (update + populer) dan halaman berurutan tidak mengulang permintaan yang sama.
+const kiryuuCache = new Map<string, { at: number; props: any }>();
+async function fetchInertiaProps(url: string): Promise<any> {
+  const hit = kiryuuCache.get(url);
+  if (hit && Date.now() - hit.at < 60e3) return hit.props;
+  const page = await webFetch(url, { referer: kiryuuRef() });
+  // pengalihan ke domain lain tidak boleh lolos: data & gambar yang ditandatangani harus dari halaman Kiryuu sungguhan
+  if (!kiryuuHostOk(new URL(page.url).hostname)) throw webErr("Link bukan dari Kiryuu", 400);
+  if (page.cut) throw webErr("Halaman Kiryuu terlalu besar untuk dibaca utuh", 502);
+  const tag = [...page.text.matchAll(/<div\b[^>]*>/gi)].map((m) => m[0]).find((t) => /\sid\s*=\s*["']app["']/i.test(t) && /\sdata-page\s*=/i.test(t));
+  const raw = tag ? attr(tag, "data-page") : null;       // attr() sudah men-decode &quot; &amp; &#039; &lt; &gt;
+  if (!raw) throw webErr("Kiryuu: data halaman (data-page) tidak ditemukan. Mungkin situsnya berubah lagi.", 502);
+  let props: any;
+  try { props = JSON.parse(raw)?.props; } catch { throw webErr("Kiryuu: data halaman bukan JSON yang valid", 502); }
+  if (!props || typeof props !== "object") throw webErr("Kiryuu: props halaman kosong", 502);
+  if (kiryuuCache.size > 40) kiryuuCache.clear();
+  kiryuuCache.set(url, { at: Date.now(), props });
+  return props;
 }
-async function kiryuuSearchPage(srcPage: number, q: string, o: Opt, retry = true): Promise<{ items: any[]; hasNext: boolean }> {
-  const fd = new FormData();
-  fd.set("nonce", await kiryuuGetNonce(!retry));
-  fd.set("inclusion", o.genres.length > 1 ? "AND" : "OR"); fd.set("exclusion", "OR"); fd.set("page", String(srcPage));
-  fd.set("genre", JSON.stringify(o.genres)); fd.set("genre_exclude", "[]"); fd.set("author", "[]"); fd.set("artist", "[]"); fd.set("project", "0");
-  fd.set("type", JSON.stringify(o.type ? [o.type] : [])); fd.set("status", JSON.stringify(o.status ? [o.status === "hiatus" ? "on-hiatus" : o.status] : []));
-  fd.set("order", o.sort === "az" ? "asc" : "desc"); fd.set("orderby", o.sort === "popular" ? "popular" : o.sort === "rating" ? "rating" : o.sort === "az" || o.sort === "za" ? "title" : "updated"); fd.set("query", q);
-  const html = (await webFetch(`${KIRYUU_SITE}/wp-admin/admin-ajax.php?action=advanced_search`, { method: "POST", body: fd, referer: KIRYUU_SITE + "/", headers: { "X-Requested-With": "XMLHttpRequest" } })).text;
-  if (/nonce|invalid|forbidden/i.test(html) && !/\/manga\//.test(html) && retry) return await kiryuuSearchPage(srcPage, q, o, false);
-  const slugs: string[] = [];
-  for (const m of tagPairs(html, "a")) {
-    if (!/<img\b/i.test(m.inner)) continue;
-    const slug = (attr("<a " + m.attrs + ">", "href") || "").match(/\/manga\/([^/?#]+)/)?.[1];
-    if (slug && !slugs.includes(slug)) slugs.push(slug);
-  }
-  const hasNext = [...tagPairs(html, "button")].some((b) => /<svg/i.test(b.inner));
-  if (!slugs.length) return { items: [], hasNext: false };
-  const p = new URLSearchParams({ per_page: String(slugs.length + 1), _embed: "1" });
-  slugs.forEach((sl) => p.append("slug[]", sl));
-  const list: any[] = await kiryuuJson(`/wp-json/wp/v2/manga?${p}`);
-  const bySlug = new Map((Array.isArray(list) ? list : []).filter((m) => m?.id && !kiryuuTerms(m, "type").includes("Novel")).map((m) => [m.slug, m]));
-  const items = await Promise.all(slugs.map((sl) => bySlug.get(sl)).filter(Boolean).map(async (m: any) => ({
-    id: String(m.id), title: decodeEnt(stripTags(m.title?.rendered || m.slug || "")), cover: await coverUrl(kiryuuCover(m), KIRYUU_SITE + "/"),
-    type: (kiryuuTerms(m, "type")[0] || "").toLowerCase(), score: pickScore(m.metadata?.meta),
-  })));
+const kiryuuImgUrl = (v: any): string => abs(typeof v === "string" ? v : kiryuuStr(v?.url || v?.path), kiryuuRef());
+const kiryuuTypeOf = (t: unknown) => kiryuuStr(t).toLowerCase();
+async function kiryuuItem(m: any) {
+  return {
+    id: kiryuuSlug(m.slug), title: decodeEnt(stripTags(kiryuuStr(m.title || m.slug))), cover: await coverUrl(kiryuuImgUrl(m.poster), kiryuuRef()),
+    type: kiryuuTypeOf(m.type), score: pickScore(m),
+  };
+}
+const kiryuuSlug = (id: unknown) => {
+  const v = kiryuuStr(id).replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "").replace(/^manga\//, "");
+  // ID lama berupa angka (ID WordPress) tetap lolos validasi; situs baru hanya mengenal slug, jadi detailnya dijawab 404 yang jelas
+  if (!/^[\w%.-]{1,200}$/.test(v)) throw webErr("ID Kiryuu tidak valid", 400);
+  return v;
+};
+async function kiryuuSearchPage(srcPage: number, q: string, o: Opt): Promise<{ items: any[]; hasNext: boolean }> {
+  const p = new URLSearchParams({ page: String(srcPage) });
+  if (q) p.set("search", q);
+  if (o.type) p.set("type[0]", o.type[0].toUpperCase() + o.type.slice(1));
+  if (o.sort === "popular") p.set("sort", "popular");
+  const props = await fetchInertiaProps(`${KIRYUU_SITE}/manga?${p}`);
+  const mg = props?.mangas;
+  const list: any[] = Array.isArray(mg?.data) ? mg.data : [];
+  // uji kesehatan (tombol "Uji" memanggil browse tanpa kata kunci): halaman 1 tanpa data berarti kontrak situs berubah lagi
+  if (!list.length && srcPage === 1 && !q && !o.type) throw webErr("Kiryuu: props.mangas.data kosong atau tidak ada. Mungkin situsnya berubah lagi.", 502);
+  const items = await Promise.all(list.filter((m) => m?.slug && !/novel/i.test(kiryuuStr(m.type))).map(kiryuuItem));
+  const hasNext = !!mg?.next_page_url || (Number(mg?.current_page) > 0 && Number(mg?.current_page) < Number(mg?.last_page));
   return { items, hasNext };
 }
-const kiryuuId = (id: string) => { if (!/^\d{1,10}$/.test(id)) throw webErr("ID Kiryuu tidak valid", 400); return id; };
-async function kiryuuChapters(id: string): Promise<Chapter[]> {
-  const html = (await webFetch(`${KIRYUU_SITE}/wp-admin/admin-ajax.php?manga_id=${kiryuuId(id)}&page=1&action=chapter_list`, { referer: KIRYUU_SITE + "/", headers: { "X-Requested-With": "XMLHttpRequest" } })).text;
+const kiryuuChapterUrl = (slug: string, n: unknown) => `${KIRYUU_SITE}/manga/${encodeURIComponent(slug)}/chapter/${encodeURIComponent(kiryuuStr(n))}`;
+function kiryuuMapChapters(slug: string, list: any[]): Chapter[] {
   const out: Chapter[] = [];
-  for (const a of tagPairs(html, "a")) {
-    if (!/<time\b/i.test(a.inner)) continue;
-    const href = attr("<a " + a.attrs + ">", "href"); if (!href) continue;
-    const url = abs(href, KIRYUU_SITE + "/");
-    const span = (a.inner.match(/<span\b[^>]*>([\s\S]*?)<\/span>/i)?.[1] || "").slice(0, 4000);
-    const name = stripTags(span.replace(/<(\w+)\b[^>]*>[\s\S]*?<\/\1>/g, " ")) || stripTags(span);
-    const dt = attr(a.inner.match(/<time\b[^>]*>/i)?.[0] || "", "datetime");
-    const at = dt && !isNaN(Date.parse(dt)) ? new Date(dt).toISOString() : parseWebDate(stripTags(a.inner.match(/<time\b[^>]*>([\s\S]*?)<\/time>/i)?.[1] || ""));
-    out.push({ id: url, ch: chNumFrom(name, url), title: chTitleFrom(name), at, url });
+  for (const c of Array.isArray(list) ? list : []) {
+    const n = c?.chapter_number ?? c?.number;
+    if (n == null || n === "") continue;
+    const url = kiryuuChapterUrl(slug, n);
+    const at = c?.created_at && !isNaN(Date.parse(c.created_at)) ? new Date(c.created_at).toISOString() : null;
+    const t = kiryuuStr(c?.title);
+    out.push({ id: url, ch: kiryuuStr(n), title: t.replace(/^\s*(?:chapter|chap|ch\.?|bab)\s*[\d.,]+\s*[-:–]?\s*/i, "").trim(), at, url });
   }
   return out;
 }
-const KIRYUU_STATUS: Record<string, string> = { Ongoing: "ongoing", Completed: "completed", "On Hiatus": "hiatus", Cancelled: "dropped", Dropped: "dropped" };
+async function kiryuuChapters(id: string): Promise<Chapter[]> {
+  return (await kiryuuDetail(id)).chapters;
+}
+const KIRYUU_STATUS: Record<string, string> = { ongoing: "ongoing", completed: "completed", "on hiatus": "hiatus", hiatus: "hiatus", cancelled: "dropped", dropped: "dropped" };
 async function kiryuuDetail(id: string): Promise<Detail> {
-  const [m, chapters] = await Promise.all([kiryuuJson(`/wp-json/wp/v2/manga/${kiryuuId(id)}?_embed`), kiryuuChapters(id)]);
-  if (!m?.id) throw webErr("Seri Kiryuu tidak ditemukan", 404);
+  const slug = kiryuuSlug(id);
+  let props: any;
+  try { props = await fetchInertiaProps(`${KIRYUU_SITE}/manga/${encodeURIComponent(slug)}`); }
+  catch (e: any) {
+    if (e?.status === 404 && /^\d+$/.test(slug)) throw webErr("Seri Kiryuu ini disimpan dengan ID lama (angka). Cari lagi judulnya di Kiryuu lalu simpan ulang.", 404);
+    throw e;
+  }
+  const m = props?.manga;
+  if (!m?.slug && !m?.title) throw webErr("Seri Kiryuu tidak ditemukan", 404);
+  const realSlug = kiryuuStr(m.slug || slug);
+  const genres = (Array.isArray(m.genres) ? m.genres : []).map((g: any) => kiryuuStr(g?.name ?? g)).filter(Boolean);
+  const people = [...new Set([m.author, m.artist].map((x) => kiryuuStr(x).trim()).filter(Boolean))].join(", ");
   return {
     manga: {
-      id, title: decodeEnt(stripTags(m.title?.rendered || "")), cover: await coverUrl(kiryuuCover(m, "card-thumbnail"), KIRYUU_SITE + "/"),
-      desc: stripTags(String(m.content?.rendered || "").replace(/<\/p>\s*<p[^>]*>/gi, "\n\n")).trim(),
-      tags: [...kiryuuTerms(m, "genre"), ...kiryuuTerms(m, "type")].slice(0, 8), status: kiryuuTerms(m, "status").map((s) => KIRYUU_STATUS[s] || normStatus(s)).find(Boolean) || "",
-      author: kiryuuTerms(m, "series-author").join(", "), url: m.link || `${KIRYUU_SITE}/manga/${m.slug}/`,
-      // skor ada di metadata.meta.score (mis. "7"); kosong bila belum dinilai
-      views: pickViews(m.metadata?.meta, m, m.meta, m.acf), score: pickScore(m.metadata?.meta, m, m.meta, m.acf),
-      publisher: ["series-publisher", "series-serialization", "serialization", "publisher"].map((t) => kiryuuTerms(m, t).join(", ")).find(Boolean) || pickPublisher(m.meta) || pickPublisher(m.acf),
+      id: realSlug, title: decodeEnt(stripTags(kiryuuStr(m.title))), cover: await coverUrl(kiryuuImgUrl(m.poster), kiryuuRef()),
+      desc: stripTags(kiryuuStr(m.synopsis).replace(/<\/p>\s*<p[^>]*>/gi, "\n\n").replace(/<br\s*\/?>/gi, "\n")).trim(),
+      tags: [...genres, ...(m.type ? [kiryuuStr(m.type)] : [])].slice(0, 8),
+      status: KIRYUU_STATUS[kiryuuStr(m.status).toLowerCase()] || normStatus(m.status), author: people, url: `${KIRYUU_SITE}/manga/${realSlug}`,
+      views: pickViews(m), score: pickScore(m), publisher: pickPublisher(m),
     },
-    chapters,
+    chapters: kiryuuMapChapters(realSlug, m.chapters),
   };
 }
-// Hanya domain Kiryuu yang dikenal: domain dari KIRYUU_SITE (bagian "kiryuu.xxx" ke kanan) + secret KIRYUU_HOSTS
-// (dipisah koma, mis. "kiryuu.id,kiryuu.co") bila situs pindah domain. Tanpa daftar ini siapa pun yang mendaftarkan
+// Hanya domain Kiryuu yang dikenal: domain dari KIRYUU_SITE (bagian "kiryuu.xxx" ke kanan), CDN gambar Kiryuu yang diketahui, dan secret
+// KIRYUU_HOSTS (dipisah koma, mis. "kiryuu.id,cdn.baru.com") bila situs/CDN pindah. Tanpa daftar ini siapa pun yang mendaftarkan
 // "kiryuu.apa-saja" bisa membuat server menandatangani gambar dari halaman buatannya.
+const KIRYUU_CDN_HOSTS = ["direct-stor.berkasdrive.com", "thumbnail.komiku.to", "cvr.voratoon.id", "cdn.voratoon.com", "assets.shngm.id", "cdn.hatsu.id", "kiryuu.net"];
 const kiryuuHosts = () => {
-  const out: string[] = [];
+  const out: string[] = [...KIRYUU_CDN_HOSTS];
   try {
     const labels = new URL(KIRYUU_SITE).hostname.toLowerCase().split(".");
     const i = labels.findIndex((l) => l === "kiryuu");
     out.push(labels.slice(i >= 0 ? i : 0).join("."));
-  } catch { /* KIRYUU_SITE tidak valid: hanya KIRYUU_HOSTS */ }
+  } catch { /* KIRYUU_SITE tidak valid: hanya daftar bawaan + KIRYUU_HOSTS */ }
   (Deno.env.get("KIRYUU_HOSTS") || "").split(",").map((x) => x.trim().toLowerCase().replace(/^\.+/, "")).filter(Boolean).forEach((x) => out.push(x));
   return out;
 };
 let KIRYUU_HOSTS = kiryuuHosts();
 const kiryuuHostOk = (h: string) => KIRYUU_HOSTS.some((d) => h === d || h.endsWith("." + d));
+// ID/URL chapter (baru: /manga/{slug}/chapter/{nomor}; lama WordPress: /{slug}-chapter-{nomor}/) → [slug, nomor]. Host dari klien diabaikan:
+// alamat yang diminta SELALU dibangun dari KIRYUU_SITE, jadi klien tidak bisa menyuruh server membuka situs lain.
+function kiryuuChapterRef(id: string): [string, string] {
+  let path = "";
+  try { path = id.startsWith("/") ? id : new URL(id.trim()).pathname; } catch { throw webErr("Link tidak valid", 400); }
+  path = decodeURIComponent(path).replace(/^\/+|\/+$/g, "");
+  const n = path.match(/^manga\/([^/]+)\/chapter\/([^/]+)$/i);
+  if (n) return [kiryuuSlug(n[1]), kiryuuStr(n[2])];
+  const o = path.match(/^(?:manga\/)?([^/]+?)-chapter-(\d+(?:[-.]\d+)?)$/i);
+  if (o) return [kiryuuSlug(o[1]), o[2].replace("-", ".")];
+  throw webErr("Format link chapter Kiryuu tidak dikenal", 400);
+}
 async function kiryuuPages(id: string) {
-  const u = safeUrl(id);
-  if (!kiryuuHostOk(u.hostname)) throw webErr("Link bukan dari Kiryuu", 400);
-  const page = await webFetch(u.href, { referer: KIRYUU_SITE + "/" });
-  // pengalihan ke domain lain tidak boleh lolos: gambar yang ditandatangani harus dari halaman Kiryuu sungguhan
-  if (!kiryuuHostOk(new URL(page.url).hostname)) throw webErr("Link bukan dari Kiryuu", 400);
-  const box = block(page.text, /<section\b[^>]*data-image-data[^>]*>/i);
-  return { ref: page.url, images: [...box.matchAll(/<img\b[^>]*>/gi)].map((m) => imgSrc(m[0], page.url)).filter(Boolean) };
+  const [slug, no] = kiryuuChapterRef(id);
+  const props = await fetchInertiaProps(kiryuuChapterUrl(slug, no));
+  const imgs: any[] = Array.isArray(props?.chapter?.images) ? [...props.chapter.images] : [];
+  imgs.sort((a, b) => (Number(a?.order) || 0) - (Number(b?.order) || 0));
+  const images = imgs.map((x) => abs(kiryuuStr(x?.r2_url).trim() || kiryuuStr(x?.image_path).trim(), kiryuuRef()))
+    .filter((u) => { if (!u) return false; try { const g = new URL(u); return g.protocol === "https:" && kiryuuHostOk(g.hostname.toLowerCase()); } catch { return false; } });
+  return { ref: kiryuuRef(), images };
 }
 
 /* ---------- BacaKomik (WordPress, HTML; dari ekstensi Keiyoushi "BacaKomik") ---------- */
@@ -992,9 +1027,9 @@ async function filters(src: Source): Promise<Filters> {
   else if (src === "shinigami") data = { genres: parseList(SHNG_GENRES), status: ["ongoing", "completed", "hiatus"], maxGenres: 10 };
   else if (src === "bacakomik") data = await bkFilters();
   else if (src === "kiryuu") {
-    const list: any[] = await kiryuuJson("/wp-json/wp/v2/genre?per_page=100&page=1&orderby=count&order=desc&_fields=slug,name,count");
-    data = { genres: (Array.isArray(list) ? list : []).filter((t) => t?.slug && Number(t.count ?? 1) > 0)
-      .map((t) => ({ id: String(t.slug), name: decodeEnt(String(t.name || t.slug)) })).sort((a, b) => a.name.localeCompare(b.name)), status: ["ongoing", "completed", "hiatus"], maxGenres: 10 };
+    // situs baru tidak punya parameter genre/status yang terdokumentasi di kontrak (hanya page, search, type[], sort): filter dikosongkan
+    // supaya aplikasi tidak menawarkan pilihan yang diam-diam diabaikan.
+    data = { genres: [], status: [], maxGenres: 0 };
   } else {
     const j = await westApi("/api/contents/genres");
     data = { genres: (j?.data || []).filter((g: any) => g?.id != null).map((g: any) => ({ id: String(g.id), name: String(g.name || g.slug) })).sort((a: any, b: any) => a.name.localeCompare(b.name)),
@@ -1360,7 +1395,7 @@ async function applySourceConfig() {
   const site = (s: string) => cfgOrigin(String(v?.[s]?.site || "").split(",")[0]), api = (s: string) => cfgOrigin(v?.[s]?.api);
   SHNGM_API = api("shinigami") || ENV_SITES.SHNGM_API; SHNGM_SITE = site("shinigami") || ENV_SITES.SHNGM_SITE;
   KOMIKU_API = api("komiku") || ENV_SITES.KOMIKU_API; KOMIKU_SITE = site("komiku") || ENV_SITES.KOMIKU_SITE;
-  KIRYUU_SITE = site("kiryuu") || ENV_SITES.KIRYUU_SITE; KIRYUU_HOSTS = kiryuuHosts(); kiryuuNonce = null;
+  KIRYUU_SITE = site("kiryuu") || ENV_SITES.KIRYUU_SITE; KIRYUU_HOSTS = kiryuuHosts(); kiryuuCache.clear();
   BK_SITE = site("bacakomik") || ENV_SITES.BK_SITE;
   const ws = String(v?.westmanga?.site || "").split(",").map(cfgOrigin).filter(Boolean);
   WEST_SITES = ws.length ? ws : ENV_SITES.WEST_SITES;

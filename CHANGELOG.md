@@ -14,6 +14,14 @@ Isi pop-up "Yang baru" di aplikasi ada di `app/js/tour.js` (`WHATS_NEW`), gambar
 
 ## Berikutnya (belum dirilis)
 
+### Ringkasan
+- Perbaikan: sumber Kiryuu berfungsi lagi setelah situsnya pindah ke kiryuu.net
+
+### Detail
+- `ninokuu-api` 1.9.4: handler Kiryuu ditulis ulang untuk situs baru (Laravel + Inertia.js). Data dibaca dari atribut `data-page` halaman HTML (`props.mangas`, `props.manga`, `props.chapter`), bukan lagi `/wp-json` dan `admin-ajax.php`.
+- ID komik Kiryuu kini slug (dulu ID WordPress berupa angka); ID chapter = `/manga/{slug}/chapter/{nomor}`. Link chapter lama (`…-chapter-N`) masih dikenali. Komik lama berID angka dijawab 404 dengan pesan untuk mencari ulang.
+- Urutan Kiryuu: Terbaru dan Terpopuler (`sort=popular`). Filter genre/status dikosongkan karena belum ada kontrak parameternya. Bawaan `KIRYUU_SITE` = `https://kiryuu.net`; daftar host gambar bawaan bertambah (CDN Kiryuu).
+
 ## 1.13.0 — 29 Nov 2026
 
 ### Ringkasan
