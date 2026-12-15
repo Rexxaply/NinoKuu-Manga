@@ -11,7 +11,7 @@
 // kalau satu sumber rusak, isi secret KOMIKU_SITE / KIRYUU_SITE / SHNGM_SITE / WEST_SITE dengan domain barunya.
 import { createClient } from "npm:@supabase/supabase-js@2.76.1";
 
-const VERSION = "1.9.4";
+const VERSION = "1.9.5";
 const NAME = "ninokuu-api";
 const SOURCES = ["komiku", "kiryuu", "shinigami", "westmanga", "bacakomik"] as const;
 type Source = typeof SOURCES[number];
@@ -702,10 +702,12 @@ async function kiryuuItem(m: any) {
     type: kiryuuTypeOf(m.type), score: pickScore(m),
   };
 }
+const kiryuuNormSlug = (id: unknown) => kiryuuStr(id).replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "").replace(/^manga\//, "");
+const kiryuuSlugOk = (v: string) => /^[\w%.-]{1,500}$/.test(v) && !v.includes("..");
 const kiryuuSlug = (id: unknown) => {
-  const v = kiryuuStr(id).replace(/^https?:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "").replace(/^manga\//, "");
+  const v = kiryuuNormSlug(id);
   // ID lama berupa angka (ID WordPress) tetap lolos validasi; situs baru hanya mengenal slug, jadi detailnya dijawab 404 yang jelas
-  if (!/^[\w%.-]{1,200}$/.test(v)) throw webErr("ID Kiryuu tidak valid", 400);
+  if (!kiryuuSlugOk(v)) throw webErr("ID Kiryuu tidak valid", 400);
   return v;
 };
 async function kiryuuSearchPage(srcPage: number, q: string, o: Opt): Promise<{ items: any[]; hasNext: boolean }> {
@@ -718,7 +720,8 @@ async function kiryuuSearchPage(srcPage: number, q: string, o: Opt): Promise<{ i
   const list: any[] = Array.isArray(mg?.data) ? mg.data : [];
   // uji kesehatan (tombol "Uji" memanggil browse tanpa kata kunci): halaman 1 tanpa data berarti kontrak situs berubah lagi
   if (!list.length && srcPage === 1 && !q && !o.type) throw webErr("Kiryuu: props.mangas.data kosong atau tidak ada. Mungkin situsnya berubah lagi.", 502);
-  const items = await Promise.all(list.filter((m) => m?.slug && !/novel/i.test(kiryuuStr(m.type))).map(kiryuuItem));
+  const valid = list.filter((m) => m?.slug && !/novel/i.test(kiryuuStr(m.type)) && kiryuuSlugOk(kiryuuNormSlug(m.slug)));
+  const items = await Promise.all(valid.map(kiryuuItem));
   const hasNext = !!mg?.next_page_url || (Number(mg?.current_page) > 0 && Number(mg?.current_page) < Number(mg?.last_page));
   return { items, hasNext };
 }
