@@ -1049,7 +1049,8 @@ if (!N.isApp && "serviceWorker" in navigator && location.protocol === "https:") 
 (async () => {
   try {
     const type = await api.sessionFromUrl();
-    if (type) {
+    if (type === "confirmed") toast("Email terkonfirmasi. Silakan masuk ke akunmu.", 4000);
+    else if (type) {
       await S.syncAfterLogin().catch(() => {});
       if (type === "recovery") { history.replaceState(null, "", location.pathname + "#/p/pass"); render(); toast("Buat password baru untuk akunmu.", 4000); return; }
       toast(type === "signup" ? "Email terkonfirmasi. Selamat datang!" : "Berhasil masuk", 3500);

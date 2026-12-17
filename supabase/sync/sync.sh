@@ -48,7 +48,14 @@ if [ "$DRY" = 1 ]; then echo "(simulasi: tidak ada yang ditulis)"; exit 0; fi
 
 apply_to() {  # $1 = local|cloud, $2 = berkas json
   [ "$(cat "$2")" = "[]" ] && { echo '{"ok": 0, "error": 0}'; return; }
-  { echo 'begin; set local session_replication_role = replica; select sync.apply($sync_9f3a$'; cat "$2"; echo '$sync_9f3a$::jsonb); commit;'; } \
+  # Penanda dollar-quote dibuat acak tiap kali dan dipastikan tidak muncul di data, supaya teks pengguna
+  # (mis. pesan chat berisi "$sync_9f3a$") tidak bisa menutup literal lebih awal dan merusak/menghentikan sinkron.
+  local tag
+  while :; do
+    tag="sync_$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
+    grep -qF "\$$tag\$" "$2" || break
+  done
+  { echo "begin; set local session_replication_role = replica; select sync.apply(\$$tag\$"; cat "$2"; echo "\$$tag\$::jsonb); commit;"; } \
     | if [ "$1" = local ]; then local_sql; else cloud_sql; fi
 }
 RC=$(apply_to cloud "$DIR/to_cloud.json") || { say "GAGAL menerapkan ke Cloud (tidak ada yang berubah di Cloud)"; exit 1; }
@@ -68,14 +75,18 @@ if [ -n "${CLOUD_URL:-}" ] && [ -n "${CLOUD_SECRET_KEY:-}" ]; then
   local_sql -c "$REF" | sort -u > "$DIR/ref"; local_sql -c "$HAS" | sort -u > "$DIR/has_l"; cloud_sql -c "$HAS" | sort -u > "$DIR/has_c"
   ct() { case "${1##*.}" in jpg|jpeg) echo image/jpeg;; png) echo image/png;; webp) echo image/webp;; gif) echo image/gif;; *) echo application/octet-stream;; esac; }
   n=0
-  for f in $(comm -23 "$DIR/ref" "$DIR/has_l"); do  # ada di Cloud, belum di lokal
+  okpath() { printf '%s' "$1" | grep -Eq '^(avatars|chat-images)/[A-Za-z0-9_-]+(/[A-Za-z0-9._-]+)+$' && ! printf '%s' "$1" | grep -q '\.\.'; }
+  # dibaca per baris (bukan $(...) yang dipecah di spasi), dan path aneh dilewati
+  while IFS= read -r f; do  # ada di Cloud, belum di lokal
+    okpath "$f" || { say "path dilewati: $(printf '%q' "$f")"; continue; }
     curl -sf "$CLOUD_URL/storage/v1/object/public/$f" -o "$DIR/f.bin" && curl -sf -X POST "http://localhost:8000/storage/v1/object/$f" \
       -H "apikey: $LK" -H "Content-Type: $(ct "$f")" -H "x-upsert: true" --data-binary @"$DIR/f.bin" -o /dev/null && n=$((n+1)) || say "berkas gagal ke lokal: $f"
-  done
-  for f in $(comm -23 "$DIR/ref" "$DIR/has_c"); do  # ada di lokal, belum di Cloud
+  done < <(comm -23 "$DIR/ref" "$DIR/has_l")
+  while IFS= read -r f; do  # ada di lokal, belum di Cloud
+    okpath "$f" || { say "path dilewati: $(printf '%q' "$f")"; continue; }
     curl -sf "http://localhost:8000/storage/v1/object/public/$f" -o "$DIR/f.bin" && curl -sf -X POST "$CLOUD_URL/storage/v1/object/$f" \
       -H "apikey: $CLOUD_SECRET_KEY" -H "Content-Type: $(ct "$f")" -H "x-upsert: true" --data-binary @"$DIR/f.bin" -o /dev/null && n=$((n+1)) || say "berkas gagal ke Cloud: $f"
-  done
+  done < <(comm -23 "$DIR/ref" "$DIR/has_c")
   rm -f "$DIR/f.bin"; [ "$n" -gt 0 ] && say "berkas gambar disalin: $n"
 fi
 ERR=$(local_sql -c "select count(*) from sync.errors where at > now() - interval '1 hour'")

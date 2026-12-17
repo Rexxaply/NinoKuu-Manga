@@ -70,12 +70,21 @@ async function fetchT(u: string | URL, init: RequestInit, timeoutMs?: number) {
   const ext = init.signal;
   if (ext) { if (ext.aborted) ctl.abort(); else ext.addEventListener("abort", () => ctl.abort(), { once: true }); }
   const t = timeoutMs ? setTimeout(() => ctl.abort(), timeoutMs) : null;
-  try { return await fetch(u, { ...init, signal: ctl.signal }); }
+  let r: Response;
+  try { r = await fetch(u, { ...init, signal: ctl.signal }); }
   catch (e: any) {
+    if (t) clearTimeout(t);
     if (ext?.aborted) throw webErr("dibatalkan", 499);
     throw webErr(e?.name === "AbortError" ? `timeout ${timeoutMs} ms` : `jaringan: ${e?.message || e}`);
   }
-  finally { if (t) clearTimeout(t); }
+  // Batas waktu berlaku sampai ISI balasan selesai dibaca (bukan hanya sampai header datang): situs yang mengirim isi
+  // sangat pelan tidak bisa menahan fungsi ini. Pengatur waktu dilepas saat isi habis dibaca atau dibatalkan.
+  if (!t) return r;
+  if (!r.body || [101, 204, 205, 304].includes(r.status)) { clearTimeout(t); return r; }
+  const done = () => clearTimeout(t);
+  const body = r.body.pipeThrough(new TransformStream({ flush: done }));
+  ctl.signal.addEventListener("abort", done, { once: true });
+  return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
 }
 // ikuti pengalihan (redirect) sendiri, maks. 5 kali: setiap tujuan dicek safeUrl SEBELUM diminta,
 // jadi situs luar tidak bisa mengalihkan server ke alamat internal
@@ -145,17 +154,39 @@ function isPrivateIp(ip: string): boolean {
 // Nama domain yang menunjuk ke IP privat (mis. 127.0.0.1) lolos pemeriksaan nama di safeUrl, jadi alamat hasil DNS
 // diperiksa juga sebelum setiap permintaan (termasuk tiap pengalihan). Hasil aman disimpan 5 menit.
 // Catatan: ini mengecilkan celah, bukan menutup total (DNS bisa berganti antara pemeriksaan dan koneksi).
+// Label chapter yang disimpan dari laporan memakai nomor hasil safeNum (String(n)), bukan teks bebas dari pelapor.
 const dnsOk = new Map<string, number>();
+const DOH = ["https://cloudflare-dns.com/dns-query", "https://dns.google/resolve"];
+async function dohResolve(h: string): Promise<string[]> {
+  for (const base of DOH) {
+    try {
+      const out: string[] = [];
+      for (const type of ["A", "AAAA"]) {
+        const r = await fetch(`${base}?name=${encodeURIComponent(h)}&type=${type}`, { headers: { Accept: "application/dns-json" }, signal: AbortSignal.timeout(4000) });
+        if (!r.ok) throw new Error(String(r.status));
+        const j = await r.json();
+        for (const a of j?.Answer || []) if ((a.type === 1 || a.type === 28) && typeof a.data === "string") out.push(a.data);
+      }
+      return out;
+    } catch { /* coba penyedia berikutnya */ }
+  }
+  throw webErr("Pemeriksaan DNS gagal, coba lagi", 503);
+}
 async function assertPublicHost(u: URL) {
   const h = u.hostname.replace(/^\[|\]$/g, "");
   if (isPrivateIp(h)) throw webErr("Alamat ini tidak diizinkan", 400);
   if ((dnsOk.get(h) || 0) > Date.now()) return;
   const resolve = (Deno as any).resolveDns;
-  if (typeof resolve !== "function") return;   // runtime tanpa API DNS: hanya pemeriksaan nama
   const addrs: string[] = [];
-  for (const type of ["A", "AAAA"]) {
-    try { addrs.push(...((await resolve.call(Deno, h, type)) as string[])); } catch { /* tidak ada catatan jenis ini */ }
+  if (typeof resolve === "function") {
+    for (const type of ["A", "AAAA"]) {
+      try { addrs.push(...((await resolve.call(Deno, h, type)) as string[])); } catch { /* tidak ada catatan jenis ini */ }
+    }
+  } else {
+    // runtime tanpa API DNS: tanya lewat DNS-over-HTTPS (host tetap & tepercaya). Gagal → TOLAK (tidak lagi lolos tanpa cek).
+    addrs.push(...(await dohResolve(h)));
   }
+  if (!addrs.length) throw webErr("Nama situs tidak ditemukan", 400);
   if (addrs.some(isPrivateIp)) throw webErr("Alamat ini tidak diizinkan", 400);
   if (dnsOk.size > 500) dnsOk.clear();
   dnsOk.set(h, Date.now() + 5 * 60e3);
@@ -1387,7 +1418,7 @@ async function reportChapters(uid: string, body: any, trusted = false): Promise<
   if (!list.length) return json({ ok: true, found: 0 });
   const top = newestChapter(list), n = top ? safeNum(top.ch) : null;
   if (!top || n == null) return json({ ok: true, found: list.length, newest: null });
-  const { error: upErr } = await admin.from("chapter_reports").upsert({ source: src, comic_id: id, user_id: uid, num: n, chapter: clip(top.ch, 40), created_at: new Date().toISOString() }, { onConflict: "source,comic_id,user_id" });
+  const { error: upErr } = await admin.from("chapter_reports").upsert({ source: src, comic_id: id, user_id: uid, num: n, chapter: String(n), created_at: new Date().toISOString() }, { onConflict: "source,comic_id,user_id" });
   if (upErr) return json({ error: "chapter_reports: " + upErr.message + " — jalankan ulang ninokuu-schema.sql versi terbaru." }, 500);
   // Hemat kuota database: chapter terbaru sama dengan laporan pelapor ini sebelumnya → tidak ada yang baru, berhenti di
   // sini (dulu tiap laporan menjalankan 3 kueri lagi + klaim chapter; pengecek Termux melapor semua komik tiap 5 menit)

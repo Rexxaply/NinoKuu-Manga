@@ -149,23 +149,48 @@ export async function signUp(email, password, name) {
   // tautan verifikasi email membuka halaman "Email berhasil diverifikasi" di ninokuu.site (tombol kembali ke aplikasi)
   const r = await authCall("/signup?redirect_to=" + encodeURIComponent(VERIFY_URL), { email: email.trim(), password, data: { name: name.trim() } });
   if (r?.access_token) { setSession(r); return { session }; }
+  markPending("signup", email);
   return { confirm: true }; // Confirm email aktif: tunggu konfirmasi
 }
 // link "lupa password" membuka halaman ninokuu.site/resetpassword (form password baru + tombol kembali ke aplikasi)
 const RESET_URL = "https://ninokuu.site/resetpassword/";
-export async function recover(email) { await authCall("/recover?redirect_to=" + encodeURIComponent(RESET_URL), { email: email.trim() }); }
+export async function recover(email) {
+  await authCall("/recover?redirect_to=" + encodeURIComponent(RESET_URL), { email: email.trim() });
+  markPending("recovery", email);
+}
 // link di email (konfirmasi akun, reset password) selalu ke versi web; di APK alamatnya https://localhost
 const VERIFY_URL = "https://ninokuu.site/verified/";
 // link dari email (konfirmasi daftar / reset password) kembali ke aplikasi dengan token di #
+// Token dari URL HANYA diterima bila browser ini sendiri yang memulai alurnya (daftar / lupa password) untuk email yang
+// sama, atau token itu milik akun yang sedang masuk. Tanpa ini, link "#access_token=..." buatan orang lain bisa memasukkan
+// korban ke akun penyerang dan mengunggah koleksi/riwayat tamu korban ke akun itu (login CSRF).
+const PENDING = "auth:pending";
+const PENDING_MS = { signup: 7 * 864e5, recovery: 864e5 };
+function markPending(kind, email) { lsSet(PENDING, { kind, email: String(email || "").trim().toLowerCase(), t: Date.now() }); }
+function pendingFor(user) {
+  const p = lsGet(PENDING);
+  const email = String(user?.email || "").trim().toLowerCase();
+  if (!p || !email || p.email !== email) return null;
+  if (!(Date.now() - Number(p.t || 0) < (PENDING_MS[p.kind] || 0))) return null;
+  return p;
+}
 export async function sessionFromUrl() {
   const h = location.hash.replace(/^#/, "");
   if (!/(^|&)(access_token|error_description)=/.test(h)) return null;
   const q = new URLSearchParams(h);
   history.replaceState(null, "", location.pathname + location.search + "#/more");
   if (q.get("error_description")) throw new ApiError(translate(q.get("error_description").replace(/\+/g, " ")));
+  const type = q.get("type") || "signup";
   const access_token = q.get("access_token"), user = await authCall("/user", null, { method: "GET", token: access_token });
+  const same = session?.user?.id && session.user.id === user?.id;
+  if (!same && !pendingFor(user)) {
+    // link bukan dari alur yang dimulai di sini: jangan pakai sesinya
+    if (type === "recovery") throw new ApiError("Buka link reset password di perangkat & browser tempat kamu memintanya, atau minta link baru dari sini.");
+    return "confirmed"; // email sudah terkonfirmasi oleh Supabase saat link dibuka; pengguna cukup masuk biasa
+  }
+  lsSet(PENDING, null);
   setSession({ access_token, refresh_token: q.get("refresh_token"), expires_in: Number(q.get("expires_in")) || 3600, user });
-  return q.get("type") || "signup";
+  return type;
 }
 export async function signOut() {
   const t = session?.access_token;
