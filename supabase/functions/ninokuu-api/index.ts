@@ -1128,6 +1128,32 @@ async function pushTokens(tokens: string[], p: Push) {
   }
   return { sent, errors };
 }
+// Push ke aplikasi NinoNime (tabel nn_push_tokens). Pesan data-only: NinoNime menampilkan notifikasinya sendiri.
+// Bentuk sama dengan yang dikirim Rexxa Bot (kind "ninokuu", id NEGATIF = -id baris notifications).
+// Mengembalikan true bila FCM menerima pesan. Kegagalan APA PUN (termasuk proyek Firebase pengirim beda) → false,
+// dan pemanggil membiarkan jalur lama (Rexxa Bot + push PWA) bekerja.
+async function fcmSendNn(token: string, data: Record<string, string>): Promise<boolean> {
+  try {
+    const a = await fcmToken();
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${a.project}/messages:send`, {
+      method: "POST", headers: { Authorization: "Bearer " + a.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: { token, android: { priority: "HIGH", ttl: "21600s" }, data } }),
+    });
+    if (r.ok) return true;
+    const t = await r.text();
+    if (/UNREGISTERED|registration-token-not-registered|not a valid FCM registration token/i.test(t)) await admin.from("nn_push_tokens").delete().eq("token", token);
+    return false;
+  } catch { return false; }
+}
+// token NinoNime per akun (maks. 100 akun per kueri, sama seperti tokensOf)
+async function nnTokensOf(userIds: string[]) {
+  const m = new Map<string, string[]>();
+  for (let i = 0; i < userIds.length; i += 100) {
+    const { data } = await admin.from("nn_push_tokens").select("user_id,token").in("user_id", userIds.slice(i, i + 100)).order("token").limit(1000);
+    for (const d of (data || []) as any[]) (m.get(String(d.user_id)) || m.set(String(d.user_id), []).get(String(d.user_id))!).push(String(d.token));
+  }
+  return m;
+}
 // PostgREST membatasi satu balasan (db-max-rows, bawaan 1000 baris) tanpa pemberitahuan: daftar yang lebih panjang
 // terpotong diam-diam. fetchAll membaca halaman demi halaman sampai habis; query WAJIB punya order() yang tetap.
 async function fetchAll<T = any>(q: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>, max = 50000): Promise<T[]> {
@@ -1190,10 +1216,34 @@ async function notifyChapter(src: string, id: string, ch: string) {
   const body = `Chapter ${clip(ch, 40)} sudah rilis`;
   let sent = 0;
   for (const g of groups.values()) {
+    // Pengguna yang punya token NinoNime dikirimi langsung dari sini (tanpa menunggu Rexxa Bot) dan TIDAK dikirimi push PWA/APK Ninokuu,
+    // supaya tidak dobel. Lonceng Ninokuu tetap terisi (baris notifications tetap dibuat untuk semua).
+    // Baris mereka dibuat dengan pushed_at = now() agar Rexxa Bot tidak ikut mengirim; bila kirim langsung gagal, pushed_at dikosongkan lagi
+    // dan semuanya kembali ke jalur lama (bot + push PWA).
+    const nn = await nnTokensOf(g.users);
+    const viaNn = new Set<string>();
     for (let i = 0; i < g.users.length; i += 500) {
-      await admin.from("notifications").insert(g.users.slice(i, i + 500).map((u) => ({ user_id: u, title: g.title, body, source: src, comic_id: id, chapter: clip(ch, 40), cover: g.cover || null })));
+      const part = g.users.slice(i, i + 500);
+      const row = (u: string) => ({ user_id: u, title: g.title, body, source: src, comic_id: id, chapter: clip(ch, 40), cover: g.cover || null });
+      const withPushed = (u: string) => nn.has(u) ? { ...row(u), pushed_at: new Date().toISOString() } : row(u);
+      let ins = await admin.from("notifications").insert(part.map(withPushed)).select("id,user_id");
+      if (ins.error && /pushed_at/.test(ins.error.message)) ins = await admin.from("notifications").insert(part.map(row)).select("id,user_id");
+      const rows = (ins.data || []) as { id: number; user_id: string }[];
+      const failed: number[] = [];
+      for (let j = 0; j < rows.length; j += 8) {
+        await Promise.all(rows.slice(j, j + 8).map(async (n) => {
+          const toks = nn.get(String(n.user_id));
+          if (!toks?.length) return;
+          const data = { id: String(-Number(n.id)), title: g.title, body, kind: "ninokuu", anime_id: "", episode: "" };
+          const oks = await Promise.all(toks.map((t) => fcmSendNn(t, data)));
+          if (oks.some(Boolean)) { viaNn.add(String(n.user_id)); sent += oks.filter(Boolean).length; }
+          else failed.push(Number(n.id));
+        }));
+      }
+      if (failed.length) await admin.from("notifications").update({ pushed_at: null }).in("id", failed);
     }
-    const r = await pushTokens(await tokensOf(g.users), { title: g.title, body, url: deepLink(src, id), tag: `ch:${src}:${id}`.slice(0, 100), image: g.cover ? rawImg(g.cover) : undefined });
+    const rest = g.users.filter((u) => !viaNn.has(u));
+    const r = await pushTokens(await tokensOf(rest), { title: g.title, body, url: deepLink(src, id), tag: `ch:${src}:${id}`.slice(0, 100), image: g.cover ? rawImg(g.cover) : undefined });
     sent += r.sent;
   }
   return { users: seen.size, sent };
