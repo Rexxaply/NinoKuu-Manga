@@ -19,35 +19,60 @@ cloud_sql() { docker exec -i -e PGPASSWORD="$CLOUD_PGPASSWORD" -e PGSSLMODE=requ
 say() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 
 L0=$(cat "$DIR/local_seq" 2>/dev/null || echo 0); C0=$(cat "$DIR/cloud_seq" 2>/dev/null || echo 0)
-Q="select pg_catalog.jsonb_build_object('max', coalesce(max(seq), %s), 'rows', coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('tbl', tbl, 'pk', pk, 'op', op, 'row', row) order by seq), '[]'::jsonb)) from sync.changes where seq > %s"
-local_sql -c "$(printf "$Q" "$L0" "$L0")" > "$DIR/L.json" || { say "GAGAL: server lokal tidak bisa dibaca"; exit 1; }
-cloud_sql -c "$(printf "$Q" "$C0" "$C0")" > "$DIR/C.json" || { say "GAGAL: Cloud tidak bisa dibaca"; exit 1; }
+# Catatan perubahan diambil sebagai BARIS TEKS (satu catatan per baris, kolom dipisah tab), bukan satu dokumen JSON.
+# Isi baris (kolom row) lewat skrip ini sebagai teks apa adanya: tidak pernah diurai ulang oleh Python, jadi
+# angka ekstrem (1e5000, desimal 400 digit), JSON bersarang dalam, dsb. tidak bisa merusak sinkron (sebelumnya
+# json.load/json.dump menolak angka >4300 digit, mengubah desimal besar jadi Infinity, dan sinkron macet selamanya).
+# jsonb::text tidak pernah berisi tab/baris baru mentah (di dalam string selalu di-escape), jadi pemisah ini aman.
+Q="select 'M' || E'\\t' || coalesce(max(seq), %s) from sync.changes where seq > %s
+union all
+select * from (select 'R' || E'\\t' || seq || E'\\t' || tbl || E'\\t' || op || E'\\t' || pk::text || E'\\t' || coalesce(row::text, 'null') from sync.changes where seq > %s order by seq) x"
+local_sql -c "$(printf "$Q" "$L0" "$L0" "$L0")" > "$DIR/L.txt" || { say "GAGAL: server lokal tidak bisa dibaca"; exit 1; }
+cloud_sql -c "$(printf "$Q" "$C0" "$C0" "$C0")" > "$DIR/C.txt" || { say "GAGAL: Cloud tidak bisa dibaca"; exit 1; }
 
 # satukan: per kunci hanya keadaan terakhir; kunci yang berubah di kedua sisi → lokal menang
 python3 - "$DIR" <<'PY'
-import json, sys, os, collections
+import json, sys, collections
 d = sys.argv[1]
-L = json.load(open(f"{d}/L.json")); C = json.load(open(f"{d}/C.json"))
+bad = 0
+def read(path):
+    global bad
+    mx, rows = 0, []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line: continue
+            p = line.split("\t", 5)
+            if p[0] == "M" and len(p) == 2: mx = int(p[1])
+            elif p[0] == "R" and len(p) == 6: rows.append({"tbl": p[2], "op": p[3], "pk": p[4], "row": p[5]})
+            else: bad += 1
+    return mx, rows
 def last(rows):
     m = collections.OrderedDict()
     for r in rows:
-        k = (r["tbl"], json.dumps(r["pk"], sort_keys=True)); m.pop(k, None); m[k] = r
+        k = (r["tbl"], r["pk"]); m.pop(k, None); m[k] = r   # pk = teks jsonb kanonik, sama di kedua sisi
     return m
-l, c = last(L["rows"]), last(C["rows"])
+lm, lr = read(f"{d}/L.txt"); cm, cr = read(f"{d}/C.txt")
+l, c = last(lr), last(cr)
 both = [k for k in c if k in l]
 to_cloud = list(l.values()); to_local = [v for k, v in c.items() if k not in l]
-json.dump(to_cloud, open(f"{d}/to_cloud.json", "w")); json.dump(to_local, open(f"{d}/to_local.json", "w"))
-open(f"{d}/max", "w").write(f'{L["max"]} {C["max"]}\n')
+# satu objek JSON per baris (dipakai bila satu batch gagal dan harus dicoba per baris), lalu larik utuh
+obj = lambda r: '{"tbl":%s,"pk":%s,"op":%s,"row":%s}' % (json.dumps(r["tbl"]), r["pk"], json.dumps(r["op"]), r["row"])
+for name, rows in (("to_cloud", to_cloud), ("to_local", to_local)):
+    lines = [obj(r) for r in rows]
+    with open(f"{d}/{name}.rows", "w", encoding="utf-8") as f: f.write("".join(x + "\n" for x in lines))
+    with open(f"{d}/{name}.json", "w", encoding="utf-8") as f: f.write("[" + ",".join(lines) + "]")
+open(f"{d}/max", "w").write(f"{lm} {cm}\n")
 cnt = lambda rows: ", ".join(f"{t} {n}" for t, n in collections.Counter(r["tbl"].split(".")[-1] + ("(hapus)" if r["op"] == "D" else "") for r in rows).most_common()) or "-"
 print(f"lokal→Cloud {len(to_cloud)}: {cnt(to_cloud)}")
 print(f"Cloud→lokal {len(to_local)}: {cnt(to_local)}")
 if both: print(f"bentrok {len(both)} (lokal menang): " + "; ".join(f"{k[0]} {k[1]}" for k in both[:10]))
+if bad: print(f"PERHATIAN: {bad} baris catatan tidak dikenali dan dilewati", file=sys.stderr)
 PY
 
 if [ "$DRY" = 1 ]; then echo "(simulasi: tidak ada yang ditulis)"; exit 0; fi
 
-apply_to() {  # $1 = local|cloud, $2 = berkas json
-  [ "$(cat "$2")" = "[]" ] && { echo '{"ok": 0, "error": 0}'; return; }
+send_batch() {  # $1 = local|cloud, $2 = berkas berisi larik JSON → cetak hasil sync.apply
   # Penanda dollar-quote dibuat acak tiap kali dan dipastikan tidak muncul di data, supaya teks pengguna
   # (mis. pesan chat berisi "$sync_9f3a$") tidak bisa menutup literal lebih awal dan merusak/menghentikan sinkron.
   local tag
@@ -58,8 +83,33 @@ apply_to() {  # $1 = local|cloud, $2 = berkas json
   { echo "begin; set local session_replication_role = replica; select sync.apply(\$$tag\$"; cat "$2"; echo "\$$tag\$::jsonb); commit;"; } \
     | if [ "$1" = local ]; then local_sql; else cloud_sql; fi
 }
-RC=$(apply_to cloud "$DIR/to_cloud.json") || { say "GAGAL menerapkan ke Cloud (tidak ada yang berubah di Cloud)"; exit 1; }
-RL=$(apply_to local "$DIR/to_local.json") || { say "GAGAL menerapkan ke lokal (Cloud sudah diperbarui; ulangi nanti)"; exit 1; }
+ping_db() { if [ "$1" = local ]; then local_sql -c 'select 1'; else cloud_sql -c 'select 1'; fi; }
+apply_to() {  # $1 = local|cloud, $2 = berkas larik JSON, $3 = berkas yang sama, satu objek per baris
+  [ "$(cat "$2")" = "[]" ] && { echo '{"ok": 0, "error": 0}'; return; }
+  send_batch "$1" "$2" && return 0
+  # Satu batch gagal seluruhnya (mis. satu baris tidak bisa di-cast). Jangan biarkan sinkron macet selamanya:
+  # coba tiap baris sendiri-sendiri; baris yang tetap gagal disimpan di $DIR/dilewati.jsonl dan dilewati.
+  # Kalau sisi tujuan memang tidak bisa dihubungi, berhenti tanpa memajukan penanda (dicoba lagi pada putaran berikut).
+  say "batch ke $1 gagal; mencoba per baris" >&2   # ke stderr: stdout fungsi ini dipakai sebagai hasil
+  local ok=0 err=0 line one="$DIR/one.json" res
+  while IFS= read -r line; do
+    printf '[%s]' "$line" > "$one"
+    if res=$(send_batch "$1" "$one" 2>/dev/null) || { sleep 2; res=$(send_batch "$1" "$one" 2>/dev/null); }; then
+      ok=$((ok + 1))
+    else
+      if ! ping_db "$1" >/dev/null 2>&1; then
+        rm -f "$one"; return 1   # tujuan tidak bisa dihubungi: bukan salah data
+      fi
+      printf '%s\t%s\n' "$(date '+%F %T')" "$line" | cut -c1-2000 >> "$DIR/dilewati.jsonl"
+      say "baris dilewati ($1): ${line:0:120}" >&2
+      err=$((err + 1))
+    fi
+  done < "$3"
+  rm -f "$one"
+  echo "{\"ok\": $ok, \"error\": $err}"
+}
+RC=$(apply_to cloud "$DIR/to_cloud.json" "$DIR/to_cloud.rows") || { say "GAGAL menerapkan ke Cloud (tidak ada yang berubah di Cloud)"; exit 1; }
+RL=$(apply_to local "$DIR/to_local.json" "$DIR/to_local.rows") || { say "GAGAL menerapkan ke lokal (Cloud sudah diperbarui; ulangi nanti)"; exit 1; }
 read LM CM < "$DIR/max"; echo "$LM" > "$DIR/local_seq"; echo "$CM" > "$DIR/cloud_seq"
 say "sinkron OK · ke Cloud $RC · ke lokal $RL"
 

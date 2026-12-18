@@ -18,6 +18,7 @@ saat server lokal mati. `sync.sh` menjaga keduanya tetap sama, dua arah, tiap 10
   Contoh: nama profil diganti di lokal dan di Cloud → nama dari lokal yang dipakai.
 - Saat menerapkan, trigger aplikasi tidak jalan (EXP, notifikasi, dll. tidak terpicu dua kali).
 - Baris yang gagal diterapkan (mis. username sama dibuat di dua sisi) dicatat di `sync.errors`, sisanya tetap jalan.
+- Isi baris tidak pernah diurai ulang oleh Python (angka ekstrem seperti `1e5000` tidak bisa menghentikan sinkron). Bila satu batch gagal seluruhnya, `sync.sh` mencoba baris satu per satu; baris yang tetap gagal dilewati dan disimpan di `~/.sync/dilewati.jsonl` (periksa manual), kecuali tujuan memang tidak bisa dihubungi: saat itu penanda tidak maju dan dicoba lagi di putaran berikut.
 - Pencatat tidak pernah menggagalkan tulisan aplikasi.
 - Catatan perubahan yang sudah terkirim dihapus setelah 3 hari.
 
