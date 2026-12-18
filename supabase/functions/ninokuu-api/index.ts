@@ -20,6 +20,10 @@ const BLOCKED: Source[] = ["shinigami", "westmanga"];
 // sumber yang chapter-nya boleh dilaporkan HP (lewat aplikasi terbuka atau cek latar belakang): yang selalu menolak
 // server, plus Komiku (sejak Nov 2026 Cloudflare Komiku menolak server Supabase & Vercel; cron tetap mencoba)
 const REPORTABLE: Source[] = [...BLOCKED, "komiku"];
+// Cron server tidak lagi mencoba sumber BLOCKED: selalu ditolak Cloudflare (permintaan sia-sia, dan last_error-nya menimpa hasil
+// laporan HP sehingga comic_state tampak gagal padahal chapter-nya baru dilaporkan). Chapter sumber ini datang dari laporan HP
+// (bot Termux / aplikasi, action bg_report / report_chapters). Secret CRON_CHECK_BLOCKED=on menyalakan lagi pengecekan server.
+const CRON_SKIP: readonly string[] = (Deno.env.get("CRON_CHECK_BLOCKED") || "").trim().toLowerCase() === "on" ? [] : BLOCKED;
 const CRON_GAP = 10 * 60e3;   // cron dari luar paling cepat tiap 10 menit
 const CHECK_PER_RUN = 40;     // maks. komik dicek per jalan cron (sisanya giliran berikutnya)
 const CHECK_DELAY = 900;      // jeda antar komik (ms) agar tidak membebani situs
@@ -1275,7 +1279,7 @@ async function checkChapters() {
   const byUser = new Map<string, any[]>();
   const comics = new Set<string>();
   for (const l of libs) {
-    if (!(SOURCES as readonly string[]).includes(l.source)) continue;
+    if (!(SOURCES as readonly string[]).includes(l.source) || CRON_SKIP.includes(l.source)) continue;
     comics.add(l.source + "|" + l.comic_id);
     (byUser.get(l.user_id) || byUser.set(l.user_id, []).get(l.user_id)!).push(l);
   }
